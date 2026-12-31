@@ -139,6 +139,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Enable live low-latency digital harmonium audio output following the vocalist.",
     )
     parser.add_argument(
+        "--harmonium-mode",
+        type=str,
+        choices=("keyboard", "continuous"),
+        default=None,
+        help="Harmonium playing mode: 'keyboard' (separate discrete keys, default) or 'continuous'.",
+    )
+    parser.add_argument(
         "--harmonium-register",
         type=str,
         choices=tuple(sorted(REGISTERS.keys())),
@@ -205,6 +212,8 @@ def apply_overrides(cfg: AppConfig, args: argparse.Namespace) -> AppConfig:
         cfg.music.tuning = args.tuning
     if args.play_harmonium:
         cfg.harmonium.enabled = True
+    if args.harmonium_mode is not None:
+        cfg.harmonium.mode = args.harmonium_mode
     if args.harmonium_register is not None:
         cfg.harmonium.register = args.harmonium_register
     if args.harmonium_volume is not None:
@@ -425,6 +434,7 @@ def run_replay(cfg: AppConfig, args: argparse.Namespace) -> int:
         engine = _create_harmonium_engine(cfg)
         follower = HarmoniumFollower(
             engine,
+            mode=cfg.harmonium.mode,  # type: ignore[arg-type]
             hold_unvoiced_s=cfg.harmonium.hold_unvoiced_ms * 0.001,
             min_confidence=cfg.pitch.min_confidence,
         )
@@ -475,6 +485,7 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
         harmonium_engine = _create_harmonium_engine(cfg)
         harmonium_follower = HarmoniumFollower(
             harmonium_engine,
+            mode=cfg.harmonium.mode,  # type: ignore[arg-type]
             hold_unvoiced_s=cfg.harmonium.hold_unvoiced_ms * 0.001,
             min_confidence=cfg.pitch.min_confidence,
         )

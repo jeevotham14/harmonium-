@@ -47,16 +47,17 @@ trajectory:
 
 harmonium:
   enabled: false            # Enable live audio output (--play-harmonium)
+  mode: keyboard            # 'keyboard' (authentic separate keys) or 'continuous' (pitch bend)
   output_device: null       # Device index, name substring, or null for default output
   register: coupled_bm      # bass, male, female, coupled_bm, coupled_mf, coupled_all
   volume: 0.55              # Master output volume [0.0 .. 1.0]
-  timbre: 0.55              # Reed brightness & nasal presence [0.0 .. 1.0]
-  attack_ms: 28.0           # Envelope attack (ms)
-  decay_ms: 65.0            # Envelope decay (ms)
-  sustain_level: 0.88       # Envelope sustain [0.1 .. 1.0]
-  release_ms: 130.0         # Envelope release (ms)
-  pitch_glide_ms: 10.0      # Per-sample exponential pitch-bend smoothing (ms)
-  breath_noise_level: 0.015 # Subtle bellows air noise level [0.0 .. 0.15]
+  timbre: 0.62              # Reed brightness & nasal presence [0.0 .. 1.0]
+  attack_ms: 18.0           # Envelope attack (ms)
+  decay_ms: 55.0            # Envelope decay (ms)
+  sustain_level: 0.90       # Envelope sustain [0.1 .. 1.0]
+  release_ms: 105.0         # Envelope release (ms)
+  pitch_glide_ms: 10.0      # Per-sample exponential pitch-bend smoothing (ms, continuous mode)
+  breath_noise_level: 0.018 # Subtle bellows air noise level [0.0 .. 0.15]
   hold_unvoiced_ms: 55.0    # Hysteresis across brief glottal/consonant dropouts (ms)
 
 tabla:

@@ -214,8 +214,9 @@ def render_demo_wav(
         timbre=timbre,
     )
 
-    # Part 1 (0.0 - 5.4 s): Articulated Raag Yaman phrase (.N R G M | P - | M G R S)
-    # with subtle key releases + warm Sa-Pa bass harmony (real harmonium feel!)
+    # Authentic harmonium demo: EVERY note is a separate articulated key (zero pitch blending!)
+    # Part 1: Raag Yaman (.N R G M | P | M G R S) over soft Sa-Pa bass harmony
+    # Part 2: Discrete tapped harmonium kan (Sa · (Ga) · Re) + crisp Sa resolution
     sa_midi = 69.0 + 12.0 * math.log2(sa_hz / 440.0)
     sa_key = int(round(sa_midi))
     pa_bass_key = sa_key - 5  # Mandra Pa
@@ -230,26 +231,33 @@ def render_demo_wav(
         (3.72, 4.18,  6, 0.86),   # Tivra Ma
         (4.23, 4.65,  4, 0.86),   # Ga
         (4.70, 5.10,  2, 0.85),   # Re
-        (5.16, 6.20,  0, 0.92),   # Sa (resolve)
+        (5.16, 6.00,  0, 0.92),   # Sa (resolve)
+        # Separate-key kan ornament: Sa -> brief tapped (Ga) -> Re -> Sa
+        (6.20, 6.58,  0, 0.86),   # Sa
+        (6.60, 6.69,  4, 0.78),   # (Ga) quick separate kan key tap!
+        (6.71, 7.22,  2, 0.88),   # Re
+        (7.28, 8.05,  0, 0.90),   # Sa
     ]
 
-    total_s = 8.4
+    total_s = 8.45
     total_blocks = int(math.ceil((total_s * sample_rate) / block_size))
     chunks: list[np.ndarray] = []
     active_key: Optional[int] = None
     drone_on = False
+    pa_drone_on = False
 
     for b in range(total_blocks):
         t = (b * block_size) / float(sample_rate)
-        if t < 6.35:
-            # Gentle Sa drone key held subtly underneath Yaman phrase
+        if t < 8.08:
             if not drone_on and t >= 0.05:
-                engine.note_on(sa_key - 12, velocity=0.45)
+                engine.note_on(sa_key - 12, velocity=0.42)
                 drone_on = True
-            if t >= 2.82 and t < 3.65:
-                engine.note_on(pa_bass_key, velocity=0.35)
-            elif t >= 3.65:
+            if 2.82 <= t < 3.65 and not pa_drone_on:
+                engine.note_on(pa_bass_key, velocity=0.34)
+                pa_drone_on = True
+            elif t >= 3.65 and pa_drone_on:
                 engine.note_off(pa_bass_key)
+                pa_drone_on = False
 
             desired = next(
                 ((sa_key + off, vel) for s, e, off, vel in yaman_notes if s <= t < e),
@@ -266,22 +274,12 @@ def render_demo_wav(
             if active_key is not None:
                 engine.note_off(active_key)
                 active_key = None
+            if pa_drone_on:
+                engine.note_off(pa_bass_key)
+                pa_drone_on = False
             if drone_on:
                 engine.note_off(sa_key - 12)
                 drone_on = False
-
-            # Part 2 (6.35 - 8.4 s): Continuous pitch bend showcase (Sa -> (Ga kan) -> Re)
-            if t < 7.9:
-                c = float(
-                    np.interp(
-                        t,
-                        [6.35, 6.70, 6.82, 6.94, 7.90],
-                        [0.0, 0.0, 386.31, 203.91, 203.91],
-                    )
-                )
-                engine.set_continuous_pitch(sa_hz * (2.0 ** (c / 1200.0)), gate=True, velocity=0.86)
-            else:
-                engine.set_continuous_pitch(sa_hz, gate=False)
 
         chunks.append(engine.render(block_size))
 

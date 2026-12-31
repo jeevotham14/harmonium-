@@ -148,7 +148,7 @@ def test_midi_polyphony_pitch_bend_and_controls() -> None:
 
 def test_harmonium_follower_hysteresis_and_release() -> None:
     eng = HarmoniumEngine(sample_rate=44100, register="male", volume=0.7)
-    follower = HarmoniumFollower(eng, hold_unvoiced_s=0.055, min_confidence=0.5)
+    follower = HarmoniumFollower(eng, mode="continuous", hold_unvoiced_s=0.055, min_confidence=0.5)
 
     def _pt(t: float, voiced: bool, hz: float = 240.0) -> TrajectoryPoint:
         return TrajectoryPoint(
@@ -168,6 +168,41 @@ def test_harmonium_follower_hysteresis_and_release() -> None:
 
     # Sustained unvoiced > 55 ms releases smoothly
     follower.update(_pt(0.12, False))
+    assert eng.state().continuous_gate is False
+
+
+def test_harmonium_follower_keyboard_mode_plays_separate_discrete_keys() -> None:
+    eng = HarmoniumEngine(sample_rate=44100, register="coupled_bm", volume=0.7)
+    follower = HarmoniumFollower(
+        eng,
+        mode="keyboard",
+        key_hysteresis_cents=22.0,
+        min_note_hold_s=0.03,
+        min_confidence=0.5,
+    )
+
+    def _pt(t: float, hz: float) -> TrajectoryPoint:
+        return TrajectoryPoint(
+            timestamp_s=t, voiced=True, confidence=0.95,
+            raw_f0_hz=hz, smoothed_f0_hz=hz, sa_hz=261.63,
+            raw_cents_from_sa=0.0, smoothed_cents_from_sa=0.0,
+            velocity_cents_per_s=0.0, swara="S", display_symbol="S", deviation_cents=0.0,
+        )
+
+    # C4 (MIDI 60) stays latched even with ±35c vibrato (zero chatter, zero pitch bend!)
+    follower.update(_pt(0.00, 261.63))
+    assert follower.active_key == 60
+    assert eng.state().continuous_gate is False
+    follower.update(_pt(0.08, 261.63 * (2.0 ** (35.0 / 1200.0))))
+    assert follower.active_key == 60
+
+    # Moving clearly to E4 (Ga, MIDI 64) presses a separate key cleanly
+    follower.update(_pt(0.15, 329.63))
+    assert follower.active_key == 64
+
+    # Settling on D4 (Re, MIDI 62) switches cleanly to the Re key (discrete kan phrasing!)
+    follower.update(_pt(0.24, 293.66))
+    assert follower.active_key == 62
     assert eng.state().continuous_gate is False
 
 

@@ -47,18 +47,19 @@ trajectory:
 
 harmonium:
   enabled: false            # Enable live audio output (--play-harmonium)
-  mode: keyboard            # 'keyboard' (authentic separate keys) or 'continuous' (pitch bend)
+  mode: hybrid              # 'hybrid' (unquantized natural tracking), 'continuous', or 'keyboard' (Just-Intonation keys)
   output_device: null       # Device index, name substring, or null for default output
+  sample_dir: null          # Optional folder of real harmonium note WAVs (C3.wav, C#3.wav, ...)
   register: coupled_bm      # bass, male, female, coupled_bm, coupled_mf, coupled_all
   volume: 0.55              # Master output volume [0.0 .. 1.0]
   timbre: 0.62              # Reed brightness & nasal presence [0.0 .. 1.0]
-  attack_ms: 18.0           # Envelope attack (ms)
-  decay_ms: 55.0            # Envelope decay (ms)
+  attack_ms: 24.0           # Base envelope attack (ms, scaled by register reed inertia)
+  decay_ms: 65.0            # Envelope decay (ms)
   sustain_level: 0.90       # Envelope sustain [0.1 .. 1.0]
-  release_ms: 105.0         # Envelope release (ms)
-  pitch_glide_ms: 10.0      # Per-sample exponential pitch-bend smoothing (ms, continuous mode)
+  release_ms: 115.0         # Base envelope release (ms)
+  pitch_glide_ms: 12.0      # Per-sample exponential pitch smoothing (ms, hybrid/continuous modes)
   breath_noise_level: 0.018 # Subtle bellows air noise level [0.0 .. 0.15]
-  hold_unvoiced_ms: 55.0    # Hysteresis across brief glottal/consonant dropouts (ms)
+  hold_unvoiced_ms: 65.0    # Hysteresis across brief glottal/consonant dropouts (ms)
 
 tabla:
   frame_size: 512           # Samples (~11.6 ms energy window)

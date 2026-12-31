@@ -206,6 +206,68 @@ def test_harmonium_follower_keyboard_mode_plays_separate_discrete_keys() -> None
     assert eng.state().continuous_gate is False
 
 
+def test_hybrid_mode_never_autotunes_to_12tet_and_varies_dynamics() -> None:
+    eng = HarmoniumEngine(sample_rate=44100, register="coupled_bm", volume=0.7)
+    follower = HarmoniumFollower(eng, mode="hybrid", tuning="just", tonic_hz=240.0)
+
+    def _pt(t: float, hz: float, vel_c_s: float = 0.0, conf: float = 0.92) -> TrajectoryPoint:
+        return TrajectoryPoint(
+            timestamp_s=t, voiced=True, confidence=conf,
+            raw_f0_hz=hz, smoothed_f0_hz=hz, sa_hz=240.0,
+            raw_cents_from_sa=1200.0 * math.log2(hz / 240.0),
+            smoothed_cents_from_sa=1200.0 * math.log2(hz / 240.0),
+            velocity_cents_per_s=vel_c_s, swara="G", display_symbol="G", deviation_cents=17.0,
+        )
+
+    # Deliberately off-12-TET microtonal frequency (304.2 Hz ~ halfway between 300 and 309)
+    follower.update(_pt(0.00, 304.2, vel_c_s=250.0, conf=0.95))
+    assert eng.state().continuous_gate is True
+    assert math.isclose(eng.state().current_freq_hz, 304.2, abs_tol=0.1)
+
+    # Ascending louder phrase vs descending quieter phrase produce non-uniform velocity
+    v_up = follower._expressive_velocity(_pt(0.10, 340.0, vel_c_s=900.0, conf=0.98))
+    v_down = follower._expressive_velocity(_pt(0.20, 250.0, vel_c_s=-900.0, conf=0.65))
+    assert v_up > v_down + 0.04
+
+
+def test_keyboard_mode_uses_just_intonation_relative_to_sa() -> None:
+    eng = HarmoniumEngine(sample_rate=44100, register="male", volume=0.7)
+    follower = HarmoniumFollower(eng, mode="keyboard", tuning="just", tonic_hz=240.0)
+
+    # Sing near Shuddha Ga (Just 5/4 * 240 = 300.0 Hz, vs 12-TET 302.38 Hz)
+    pt = TrajectoryPoint(
+        timestamp_s=0.0, voiced=True, confidence=0.95,
+        raw_f0_hz=301.0, smoothed_f0_hz=301.0, sa_hz=240.0,
+        raw_cents_from_sa=392.0, smoothed_cents_from_sa=392.0,
+        velocity_cents_per_s=0.0, swara="G", display_symbol="G", deviation_cents=6.0,
+    )
+    follower.update(pt)
+    assert follower.active_key is not None
+    # Internal target pitch matches Just 5/4 (300.0 Hz), NOT 12-TET 302.38 Hz!
+    assert abs(follower._last_freq_hz - 300.0) < 0.05
+
+
+def test_sampled_harmonium_loads_and_loops_cleanly(tmp_path: Path) -> None:
+    import soundfile as sf
+    from harmonium.sampler import SampledHarmonium
+
+    sr = 44100
+    t = np.arange(sr, dtype=np.float64) / float(sr)
+    # Synthetic multi-sample fixture (named C4.wav, G4.wav)
+    for name, hz in (("C4.wav", 261.63), ("G4.wav", 392.0)):
+        sig = (0.4 * np.sin(2 * np.pi * hz * t) + 0.2 * np.sin(4 * np.pi * hz * t)).astype(np.float32)
+        sf.write(str(tmp_path / name), sig, sr)
+
+    sampler = SampledHarmonium(tmp_path, sample_rate=sr, volume=0.7)
+    assert len(sampler.samples) == 2
+    sampler.set_continuous_pitch(275.0, gate=True, velocity=0.9)
+    out = np.concatenate([sampler.render(256) for _ in range(180)])
+    assert np.all(np.isfinite(out))
+    assert float(np.sqrt(np.mean(out[4096:] ** 2))) > 0.05
+    # Equal-power loop crossfade prevents hard discontinuity
+    assert float(np.max(np.abs(np.diff(out)))) < 0.25
+
+
 def test_demo_wav_and_render_latency_budget(tmp_path: Path) -> None:
     out_wav = render_demo_wav(tmp_path / "demo.wav", sa_hz=240.0, register="coupled_bm")
     assert out_wav.exists() and out_wav.stat().st_size > 200_000

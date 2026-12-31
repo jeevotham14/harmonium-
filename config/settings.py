@@ -152,22 +152,25 @@ class TrajectoryConfig:
 @dataclass
 class HarmoniumConfig:
     enabled: bool = False
-    mode: str = "keyboard"
+    mode: str = "hybrid"
     output_device: DeviceRef = None
+    sample_dir: Optional[str] = None
     register: str = "coupled_bm"
     volume: float = 0.55
-    timbre: float = 0.55
-    attack_ms: float = 18.0
-    decay_ms: float = 55.0
+    timbre: float = 0.62
+    attack_ms: float = 24.0
+    decay_ms: float = 65.0
     sustain_level: float = 0.90
-    release_ms: float = 105.0
-    pitch_glide_ms: float = 10.0
+    release_ms: float = 115.0
+    pitch_glide_ms: float = 12.0
     breath_noise_level: float = 0.018
-    hold_unvoiced_ms: float = 55.0
+    hold_unvoiced_ms: float = 65.0
 
     def validate(self) -> None:
-        if self.mode not in {"keyboard", "continuous"}:
-            raise ValueError(f"harmonium.mode must be 'keyboard' or 'continuous', got {self.mode!r}")
+        if self.mode not in {"hybrid", "continuous", "keyboard"}:
+            raise ValueError(
+                f"harmonium.mode must be 'hybrid', 'continuous', or 'keyboard', got {self.mode!r}"
+            )
         valid_regs = {"bass", "male", "female", "coupled_bm", "coupled_mf", "coupled_all"}
         if self.register not in valid_regs:
             raise ValueError(

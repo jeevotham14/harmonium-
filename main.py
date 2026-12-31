@@ -141,9 +141,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--harmonium-mode",
         type=str,
-        choices=("keyboard", "continuous"),
+        choices=("hybrid", "continuous", "keyboard"),
         default=None,
-        help="Harmonium playing mode: 'keyboard' (separate discrete keys, default) or 'continuous'.",
+        help="Harmonium playing mode: 'hybrid' (unquantized natural, default), 'continuous', or 'keyboard' (Just-Intonation keys).",
+    )
+    parser.add_argument(
+        "--harmonium-samples",
+        type=str,
+        default=None,
+        help="Optional directory of real multi-sampled harmonium WAV notes (C3.wav, C#3.wav, ...).",
     )
     parser.add_argument(
         "--harmonium-register",
@@ -214,6 +220,8 @@ def apply_overrides(cfg: AppConfig, args: argparse.Namespace) -> AppConfig:
         cfg.harmonium.enabled = True
     if args.harmonium_mode is not None:
         cfg.harmonium.mode = args.harmonium_mode
+    if args.harmonium_samples is not None:
+        cfg.harmonium.sample_dir = args.harmonium_samples
     if args.harmonium_register is not None:
         cfg.harmonium.register = args.harmonium_register
     if args.harmonium_volume is not None:
@@ -437,6 +445,8 @@ def run_replay(cfg: AppConfig, args: argparse.Namespace) -> int:
             mode=cfg.harmonium.mode,  # type: ignore[arg-type]
             hold_unvoiced_s=cfg.harmonium.hold_unvoiced_ms * 0.001,
             min_confidence=cfg.pitch.min_confidence,
+            tuning=cfg.music.tuning,
+            tonic_hz=result.tonic.sa_hz,
         )
         hop = cfg.pitch.hop_size
         chunks = []
@@ -488,6 +498,8 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
             mode=cfg.harmonium.mode,  # type: ignore[arg-type]
             hold_unvoiced_s=cfg.harmonium.hold_unvoiced_ms * 0.001,
             min_confidence=cfg.pitch.min_confidence,
+            tuning=cfg.music.tuning,
+            tonic_hz=cfg.music.tonic_hz,
         )
         harmonium_output = HarmoniumAudioOutput(
             harmonium_engine,

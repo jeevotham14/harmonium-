@@ -214,32 +214,40 @@ def render_demo_wav(
         timbre=timbre,
     )
 
-    # Authentic harmonium demo: EVERY note is a separate articulated key (zero pitch blending!)
-    # Part 1: Raag Yaman (.N R G M | P | M G R S) over soft Sa-Pa bass harmony
-    # Part 2: Discrete tapped harmonium kan (Sa · (Ga) · Re) + crisp Sa resolution
+    # Authentic Raag Yaman phrase in **Just Intonation** (NOT 12-TET!) with natural
+    # phrase dynamics (crescendo toward Pa, gentle taper resolving to Sa), organic
+    # key-overlap timing, and subtle bellows pumping across the phrase.
+    ji_ratios = {
+        "N_low": 15.0 / 16.0,
+        "S": 1.0,
+        "R": 9.0 / 8.0,
+        "G": 5.0 / 4.0,
+        "M": 45.0 / 32.0,  # Tivra Ma
+        "P": 3.0 / 2.0,
+    }
     sa_midi = 69.0 + 12.0 * math.log2(sa_hz / 440.0)
     sa_key = int(round(sa_midi))
-    pa_bass_key = sa_key - 5  # Mandra Pa
+    pa_bass_key = sa_key - 5
 
-    # (start_s, end_s, semitone_offset_from_sa, velocity)
+    # (start_s, end_s, key_id, freq_hz, velocity, bellows_pressure)
     yaman_notes = [
-        (0.05, 0.70, -1, 0.85),   # .Ni
-        (0.76, 1.38,  2, 0.88),   # Re
-        (1.44, 2.08,  4, 0.90),   # Ga
-        (2.14, 2.75,  6, 0.88),   # Tivra Ma
-        (2.82, 3.65,  7, 0.92),   # Pa (hold)
-        (3.72, 4.18,  6, 0.86),   # Tivra Ma
-        (4.23, 4.65,  4, 0.86),   # Ga
-        (4.70, 5.10,  2, 0.85),   # Re
-        (5.16, 6.00,  0, 0.92),   # Sa (resolve)
-        # Separate-key kan ornament: Sa -> brief tapped (Ga) -> Re -> Sa
-        (6.20, 6.58,  0, 0.86),   # Sa
-        (6.60, 6.69,  4, 0.78),   # (Ga) quick separate kan key tap!
-        (6.71, 7.22,  2, 0.88),   # Re
-        (7.28, 8.05,  0, 0.90),   # Sa
+        (0.06, 0.74, sa_key - 1, sa_hz * ji_ratios["N_low"], 0.64, 0.88),  # .Ni (soft entry)
+        (0.77, 1.40, sa_key + 2, sa_hz * ji_ratios["R"],     0.74, 0.94),  # Re
+        (1.45, 2.12, sa_key + 4, sa_hz * ji_ratios["G"],     0.86, 1.02),  # Ga (bloom)
+        (2.16, 2.74, sa_key + 6, sa_hz * ji_ratios["M"],     0.82, 1.04),  # Tivra Ma
+        (2.79, 3.74, sa_key + 7, sa_hz * ji_ratios["P"],     0.96, 1.12),  # Pa (nyasa peak)
+        (3.80, 4.22, sa_key + 6, sa_hz * ji_ratios["M"],     0.76, 0.98),  # Tivra Ma
+        (4.26, 4.66, sa_key + 4, sa_hz * ji_ratios["G"],     0.71, 0.92),  # Ga
+        (4.71, 5.13, sa_key + 2, sa_hz * ji_ratios["R"],     0.63, 0.86),  # Re (taper)
+        (5.17, 6.08, sa_key,     sa_hz * ji_ratios["S"],     0.80, 0.90),  # Sa (resolve)
+        # Authentic discrete harmonium kan tap: Sa · (Ga) · Re · Sa
+        (6.28, 6.66, sa_key,     sa_hz * ji_ratios["S"],     0.72, 0.92),
+        (6.67, 6.75, sa_key + 4, sa_hz * ji_ratios["G"],     0.58, 0.96),  # quick light (Ga) tap
+        (6.77, 7.30, sa_key + 2, sa_hz * ji_ratios["R"],     0.79, 0.95),
+        (7.35, 8.15, sa_key,     sa_hz * ji_ratios["S"],     0.68, 0.82),  # soft fade resolve
     ]
 
-    total_s = 8.45
+    total_s = 8.65
     total_blocks = int(math.ceil((total_s * sample_rate) / block_size))
     chunks: list[np.ndarray] = []
     active_key: Optional[int] = None
@@ -248,27 +256,29 @@ def render_demo_wav(
 
     for b in range(total_blocks):
         t = (b * block_size) / float(sample_rate)
-        if t < 8.08:
-            if not drone_on and t >= 0.05:
-                engine.note_on(sa_key - 12, velocity=0.42)
+        if t < 8.18:
+            if not drone_on and t >= 0.06:
+                engine.note_on(sa_key - 12, velocity=0.38, freq_hz_override=sa_hz * 0.5)
                 drone_on = True
-            if 2.82 <= t < 3.65 and not pa_drone_on:
-                engine.note_on(pa_bass_key, velocity=0.34)
+            if 2.79 <= t < 3.74 and not pa_drone_on:
+                engine.note_on(pa_bass_key, velocity=0.30, freq_hz_override=sa_hz * 0.75)
                 pa_drone_on = True
-            elif t >= 3.65 and pa_drone_on:
+            elif t >= 3.74 and pa_drone_on:
                 engine.note_off(pa_bass_key)
                 pa_drone_on = False
 
             desired = next(
-                ((sa_key + off, vel) for s, e, off, vel in yaman_notes if s <= t < e),
+                ((k, hz, vel, bel) for s, e, k, hz, vel, bel in yaman_notes if s <= t < e),
                 None,
             )
             desired_key = desired[0] if desired else None
+            if desired is not None:
+                engine.set_bellows(desired[3])
             if desired_key != active_key:
                 if active_key is not None:
                     engine.note_off(active_key)
                 if desired is not None:
-                    engine.note_on(desired[0], velocity=desired[1])
+                    engine.note_on(desired[0], velocity=desired[2], freq_hz_override=desired[1])
                 active_key = desired_key
         else:
             if active_key is not None:

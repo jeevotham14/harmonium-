@@ -150,6 +150,43 @@ class TrajectoryConfig:
 
 
 @dataclass
+class HarmoniumConfig:
+    enabled: bool = False
+    output_device: DeviceRef = None
+    register: str = "coupled_bm"
+    volume: float = 0.55
+    timbre: float = 0.55
+    attack_ms: float = 28.0
+    decay_ms: float = 65.0
+    sustain_level: float = 0.88
+    release_ms: float = 130.0
+    pitch_glide_ms: float = 10.0
+    breath_noise_level: float = 0.015
+    hold_unvoiced_ms: float = 55.0
+
+    def validate(self) -> None:
+        valid_regs = {"bass", "male", "female", "coupled_bm", "coupled_mf", "coupled_all"}
+        if self.register not in valid_regs:
+            raise ValueError(
+                f"harmonium.register must be one of {sorted(valid_regs)}, got {self.register!r}"
+            )
+        if not (0.0 <= self.volume <= 1.0):
+            raise ValueError("harmonium.volume must be in [0, 1]")
+        if not (0.0 <= self.timbre <= 1.0):
+            raise ValueError("harmonium.timbre must be in [0, 1]")
+        if self.attack_ms < 1.0 or self.decay_ms < 1.0 or self.release_ms < 1.0:
+            raise ValueError("harmonium ADSR times must be >= 1.0 ms")
+        if not (0.1 <= self.sustain_level <= 1.0):
+            raise ValueError("harmonium.sustain_level must be in [0.1, 1.0]")
+        if self.pitch_glide_ms < 1.0:
+            raise ValueError("harmonium.pitch_glide_ms must be >= 1.0")
+        if not (0.0 <= self.breath_noise_level <= 0.15):
+            raise ValueError("harmonium.breath_noise_level must be in [0, 0.15]")
+        if self.hold_unvoiced_ms < 0.0:
+            raise ValueError("harmonium.hold_unvoiced_ms must be >= 0")
+
+
+@dataclass
 class TablaConfig:
     frame_size: int = 512
     clip_threshold: float = 0.98
@@ -185,6 +222,7 @@ class AppConfig:
     pitch: PitchConfig = field(default_factory=PitchConfig)
     music: MusicConfig = field(default_factory=MusicConfig)
     trajectory: TrajectoryConfig = field(default_factory=TrajectoryConfig)
+    harmonium: HarmoniumConfig = field(default_factory=HarmoniumConfig)
     tabla: TablaConfig = field(default_factory=TablaConfig)
     monitor: MonitorConfig = field(default_factory=MonitorConfig)
 
@@ -193,6 +231,7 @@ class AppConfig:
         self.pitch.validate(self.audio.sample_rate)
         self.music.validate()
         self.trajectory.validate()
+        self.harmonium.validate()
         self.tabla.validate()
         self.monitor.validate()
 
@@ -216,7 +255,7 @@ def load_config(path: Optional[Union[str, Path]] = None) -> AppConfig:
         raw = yaml.safe_load(fh) or {}
     if not isinstance(raw, dict):
         raise ValueError(f"Configuration root must be a mapping, got {type(raw).__name__}")
-    allowed_sections = {"audio", "pitch", "music", "trajectory", "tabla", "monitor"}
+    allowed_sections = {"audio", "pitch", "music", "trajectory", "harmonium", "tabla", "monitor"}
     unknown_sections = set(raw.keys()) - allowed_sections
     if unknown_sections:
         raise ValueError(f"Unknown config sections: {sorted(unknown_sections)}")
@@ -225,6 +264,7 @@ def load_config(path: Optional[Union[str, Path]] = None) -> AppConfig:
         pitch=_merge_dataclass(PitchConfig, raw.get("pitch")),
         music=_merge_dataclass(MusicConfig, raw.get("music")),
         trajectory=_merge_dataclass(TrajectoryConfig, raw.get("trajectory")),
+        harmonium=_merge_dataclass(HarmoniumConfig, raw.get("harmonium")),
         tabla=_merge_dataclass(TablaConfig, raw.get("tabla")),
         monitor=_merge_dataclass(MonitorConfig, raw.get("monitor")),
     )

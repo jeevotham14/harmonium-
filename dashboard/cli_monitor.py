@@ -6,6 +6,8 @@ from typing import Optional
 
 from audio.capture import DualCaptureDiagnostics
 from audio.level_meter import LevelMetrics
+from harmonium.output import OutputDiagnostics
+from harmonium.synth import HarmoniumState
 from music.ornaments import OrnamentEvent
 from music.swara import SwaraReading
 from music.tonic_detector import TonicEstimate
@@ -113,8 +115,10 @@ def build_rich_renderable(
     swara: Optional[SwaraReading] = None,
     trajectory: Optional[PitchTrajectoryBuffer] = None,
     ornaments: Optional[list[OrnamentEvent]] = None,
+    harmonium_state: Optional[HarmoniumState] = None,
+    output_diag: Optional[OutputDiagnostics] = None,
 ):
-    """Build a flicker-free Rich layout table for Phases 1-3 monitoring."""
+    """Build a flicker-free Rich layout table for Phases 1-4 monitoring."""
     if Table is None or Panel is None or Text is None:
         return format_plain_line(
             elapsed_s, pitch, singer_level, tabla, diag, latency, tonic=tonic, swara=swara
@@ -255,6 +259,27 @@ def build_rich_renderable(
         t_text = Text(f"Device [{t_diag.device_index}] {t_diag.device_name} (ch {t_diag.channel}) - waiting", style="dim")
     table.add_row("Tabla Mic (Level Only)", t_text)
 
+    # Harmonium output status
+    if harmonium_state is None or output_diag is None or not output_diag.enabled:
+        h_text = Text("Off (pass --play-harmonium to enable live continuous following)", style="dim")
+    else:
+        st_lbl = "FOLLOWING" if harmonium_state.continuous_gate else ("DECAY" if harmonium_state.active_voices > 0 else "SILENT")
+        st_style = "bold green" if harmonium_state.continuous_gate else ("yellow" if harmonium_state.active_voices > 0 else "dim")
+        h_text = Text()
+        h_text.append(f"{st_lbl:<9} ", style=st_style)
+        h_text.append(
+            f"freq={harmonium_state.current_freq_hz:6.2f} Hz | reg={harmonium_state.register} | "
+            f"vol={harmonium_state.volume * 100:.0f}% | timbre={harmonium_state.timbre * 100:.0f}%\n"
+        )
+        h_text.append(
+            f"Out [{output_diag.device_index}] {output_diag.device_name} | "
+            f"lat={output_diag.reported_latency_ms:.1f} ms | "
+            f"render={output_diag.render_mean_ms:.2f}/{output_diag.render_p95_ms:.2f} ms | "
+            f"PA_underrun={output_diag.status_underflows}",
+            style="dim",
+        )
+    table.add_row("Harmonium Output", h_text)
+
     # Honest latency breakdown
     est_total_ms = (
         s_diag.reported_latency_ms + latency.queue_wait_ms + latency.dsp_mean_ms + latency.window_group_delay_ms
@@ -272,7 +297,7 @@ def build_rich_renderable(
 
     return Panel(
         table,
-        title="AI Hindustani Classical Harmonium Accompanist - Phases 1-3 Monitor",
-        subtitle="Continuous F0 + tonic (Sa) + swara + trajectory & ornaments + tabla level (Ctrl+C)",
+        title="AI Hindustani Classical Harmonium Accompanist - Phases 1-4 Monitor",
+        subtitle="Dual capture + F0/Sa/swara + trajectory & ornaments + digital harmonium (Ctrl+C)",
         border_style="cyan",
     )

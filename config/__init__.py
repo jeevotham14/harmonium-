@@ -3,6 +3,7 @@
 from .settings import (
     AppConfig,
     AudioConfig,
+    HarmoniumConfig,
     MonitorConfig,
     MusicConfig,
     PitchConfig,
@@ -14,6 +15,7 @@ from .settings import (
 __all__ = [
     "AppConfig",
     "AudioConfig",
+    "HarmoniumConfig",
     "MonitorConfig",
     "MusicConfig",
     "PitchConfig",

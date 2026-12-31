@@ -1,10 +1,13 @@
-"""AI Hindustani Classical Harmonium Accompanist - Phases 1-3 Entry Point.
+"""AI Hindustani Classical Harmonium Accompanist - Phases 1-4 Entry Point.
 
 Phase 1: Dual mic capture, FFT-YIN F0 + confidence, tabla level monitor.
 Phase 2: Automatic tonic (Sa) detection and continuous Hindustani swara mapping.
 Phase 3: Edge-preserving pitch trajectory smoothing (One-Euro + median despike),
          real-time ornament recognition (meend, kan, gamak, andolan, vibrato),
          live ASCII contour, offline WAV replay (--singer-wav), and Matplotlib plot.
+Phase 4: Digital harmonium synthesizer with registers, ADSR, continuous pitch control,
+         MIDI-like note/pitch-bend API, low-latency output (--play-harmonium), and
+         offline demo / vocal-following WAV rendering.
 """
 
 from __future__ import annotations
@@ -25,6 +28,10 @@ from audio.replay import analyze_vocal_file
 from config.settings import AppConfig, load_config
 from dashboard.cli_monitor import build_rich_renderable, format_plain_line
 from dashboard.trajectory_plot import save_trajectory_plot
+from harmonium.follower import HarmoniumFollower
+from harmonium.output import HarmoniumAudioOutput, render_demo_wav
+from harmonium.registers import REGISTERS
+from harmonium.synth import HarmoniumEngine
 from music.ornaments import OrnamentEvent, OrnamentRecognizer
 from music.swara import SwaraMapper, SwaraReading, parse_tonic_spec
 from music.tonic_detector import TonicDetector, TonicEstimate
@@ -126,6 +133,48 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Save an annotated Matplotlib continuous pitch trajectory PNG to this path.",
     )
+    parser.add_argument(
+        "--play-harmonium",
+        action="store_true",
+        help="Enable live low-latency digital harmonium audio output following the vocalist.",
+    )
+    parser.add_argument(
+        "--harmonium-register",
+        type=str,
+        choices=tuple(sorted(REGISTERS.keys())),
+        default=None,
+        help="Harmonium reed register / coupler.",
+    )
+    parser.add_argument(
+        "--harmonium-volume",
+        type=float,
+        default=None,
+        help="Harmonium master volume [0.0 .. 1.0].",
+    )
+    parser.add_argument(
+        "--harmonium-timbre",
+        type=float,
+        default=None,
+        help="Harmonium reed brightness / timbre [0.0 .. 1.0].",
+    )
+    parser.add_argument(
+        "--harmonium-output-device",
+        type=str,
+        default=None,
+        help="Audio output device index or name substring for harmonium.",
+    )
+    parser.add_argument(
+        "--render-harmonium-demo",
+        type=str,
+        default=None,
+        help="Render a 7.6s Hindustani harmonium demo WAV (Sa, meend, kan, andolan, gamak) and exit.",
+    )
+    parser.add_argument(
+        "--output-wav",
+        type=str,
+        default=None,
+        help="With --singer-wav: render the harmonium following accompaniment to this WAV path.",
+    )
     return parser
 
 
@@ -154,6 +203,16 @@ def apply_overrides(cfg: AppConfig, args: argparse.Namespace) -> AppConfig:
         cfg.music.tonic_hz = parse_tonic_spec(args.tonic)
     if args.tuning is not None:
         cfg.music.tuning = args.tuning
+    if args.play_harmonium:
+        cfg.harmonium.enabled = True
+    if args.harmonium_register is not None:
+        cfg.harmonium.register = args.harmonium_register
+    if args.harmonium_volume is not None:
+        cfg.harmonium.volume = args.harmonium_volume
+    if args.harmonium_timbre is not None:
+        cfg.harmonium.timbre = args.harmonium_timbre
+    if args.harmonium_output_device is not None:
+        cfg.harmonium.output_device = _parse_device_arg(args.harmonium_output_device)
     cfg.validate()
     return cfg
 
@@ -287,6 +346,22 @@ def _create_tonic_detector(cfg: AppConfig) -> TonicDetector:
     )
 
 
+def _create_harmonium_engine(cfg: AppConfig) -> HarmoniumEngine:
+    h = cfg.harmonium
+    return HarmoniumEngine(
+        sample_rate=cfg.audio.sample_rate,
+        register=h.register,
+        volume=h.volume,
+        timbre=h.timbre,
+        attack_ms=h.attack_ms,
+        decay_ms=h.decay_ms,
+        sustain_level=h.sustain_level,
+        release_ms=h.release_ms,
+        pitch_glide_ms=h.pitch_glide_ms,
+        breath_noise_level=h.breath_noise_level,
+    )
+
+
 def run_replay(cfg: AppConfig, args: argparse.Namespace) -> int:
     result = analyze_vocal_file(args.singer_wav, cfg)
     print(f"Analyzed file:   {result.audio_path}")
@@ -343,6 +418,28 @@ def run_replay(cfg: AppConfig, args: argparse.Namespace) -> int:
             sa_hz=result.tonic.sa_hz,
         )
         print(f"Saved trajectory plot to: {out}")
+
+    if args.output_wav:
+        import soundfile as sf
+
+        engine = _create_harmonium_engine(cfg)
+        follower = HarmoniumFollower(
+            engine,
+            hold_unvoiced_s=cfg.harmonium.hold_unvoiced_ms * 0.001,
+            min_confidence=cfg.pitch.min_confidence,
+        )
+        hop = cfg.pitch.hop_size
+        chunks = []
+        for pt in result.points:
+            follower.update(pt)
+            chunks.append(engine.render(hop))
+        follower.set_enabled(False)
+        for _ in range(int(0.25 * cfg.audio.sample_rate / hop)):
+            chunks.append(engine.render(hop))
+        out_wav = Path(args.output_wav)
+        out_wav.parent.mkdir(parents=True, exist_ok=True)
+        sf.write(str(out_wav), np.concatenate(chunks), cfg.audio.sample_rate)
+        print(f"Saved harmonium accompaniment WAV to: {out_wav}")
     return 0
 
 
@@ -370,6 +467,23 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
     )
     detected_ornaments: list[OrnamentEvent] = []
     frame_idx = 0
+
+    harmonium_engine: Optional[HarmoniumEngine] = None
+    harmonium_follower: Optional[HarmoniumFollower] = None
+    harmonium_output: Optional[HarmoniumAudioOutput] = None
+    if cfg.harmonium.enabled:
+        harmonium_engine = _create_harmonium_engine(cfg)
+        harmonium_follower = HarmoniumFollower(
+            harmonium_engine,
+            hold_unvoiced_s=cfg.harmonium.hold_unvoiced_ms * 0.001,
+            min_confidence=cfg.pitch.min_confidence,
+        )
+        harmonium_output = HarmoniumAudioOutput(
+            harmonium_engine,
+            device=cfg.harmonium.output_device,
+            block_size=cfg.audio.block_size,
+            latency_hint=cfg.audio.latency_hint,
+        )
 
     csv_file = None
     csv_writer = None
@@ -418,11 +532,16 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
 
     try:
         capture.start()
+        if harmonium_output is not None:
+            harmonium_output.start()
     except Exception as exc:
+        capture.stop()
+        if harmonium_output is not None:
+            harmonium_output.stop()
         if csv_file is not None:
             csv_file.close()
         print(f"ERROR: {exc}", file=sys.stderr)
-        print("Tip: Run `python main.py --list-devices` to inspect available microphones.", file=sys.stderr)
+        print("Tip: Run `python main.py --list-devices` to inspect available audio devices.", file=sys.stderr)
         return 1
 
     start_time = time.perf_counter()
@@ -457,6 +576,8 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
                         sa_hz=latest_tonic.sa_hz,
                         timestamp_s=sample_ts,
                     )
+                    if harmonium_follower is not None:
+                        harmonium_follower.update(pt)
                     new_orns = recognizer.update(trajectory.points, sample_ts)
                     if new_orns:
                         detected_ornaments.extend(new_orns)
@@ -518,6 +639,8 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
                                 swara=latest_swara,
                                 trajectory=trajectory,
                                 ornaments=detected_ornaments,
+                                harmonium_state=harmonium_engine.state() if harmonium_engine else None,
+                                output_diag=harmonium_output.diagnostics() if harmonium_output else None,
                             )
                         )
                         last_display = elapsed
@@ -554,11 +677,23 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
         pass
     finally:
         total_elapsed = time.perf_counter() - start_time
+        if harmonium_output is not None:
+            out_diag = harmonium_output.diagnostics()
+            harmonium_output.stop()
+        else:
+            out_diag = None
         capture.stop()
         if csv_file is not None:
             csv_file.close()
         _print_summary(total_elapsed, capture, pipeline, tabla_monitor, tonic_detector)
         print(f"Ornaments seen:  {len(detected_ornaments)}")
+        if out_diag is not None:
+            print(
+                f"Harmonium out:   [{out_diag.device_index}] {out_diag.device_name} | "
+                f"cb={out_diag.callback_count} | PA_underrun={out_diag.status_underflows} | "
+                f"lat={out_diag.reported_latency_ms:.1f} ms | "
+                f"render={out_diag.render_mean_ms:.2f}/{out_diag.render_p95_ms:.2f}/{out_diag.render_max_ms:.2f} ms"
+            )
         if args.record_csv:
             print(f"Saved CSV log to: {args.record_csv}")
         if args.plot_trajectory:
@@ -595,6 +730,24 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     if args.benchmark:
         return run_benchmark(cfg)
+
+    if args.render_harmonium_demo:
+        sa_hz = cfg.music.tonic_hz if cfg.music.tonic_hz is not None else 240.0
+        out = render_demo_wav(
+            args.render_harmonium_demo,
+            sa_hz=sa_hz,
+            sample_rate=cfg.audio.sample_rate,
+            register=cfg.harmonium.register,
+            volume=cfg.harmonium.volume,
+            timbre=cfg.harmonium.timbre,
+            block_size=cfg.audio.block_size,
+        )
+        print(
+            f"Rendered harmonium demo WAV: {out} "
+            f"(Sa={sa_hz:.2f} Hz, register={cfg.harmonium.register}, "
+            f"timbre={cfg.harmonium.timbre:.2f}, volume={cfg.harmonium.volume:.2f})"
+        )
+        return 0
 
     if args.singer_wav:
         return run_replay(cfg, args)

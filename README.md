@@ -2,9 +2,9 @@
 
 A real-time AI accompaniment system designed to listen simultaneously to a Hindustani classical **vocalist** (microphone 1) and a **tabla player** (microphone 2), understand continuous melodic movement (*meend, kan, gamak, andolan*), raga grammar, and taal cycles, and respond via a digital harmonium synthesizer.
 
-> **Current Status: Phases 1, 2 & 3 Complete** — Dual audio capture, real-time continuous vocal F0 estimation, confidence scoring, independent tabla input-level monitoring, automatic tonic (`Sa`) detection, continuous Hindustani swara/saptak mapping, ornament-preserving pitch trajectory smoothing, real-time ornament recognition (`meend`, `kan`, `gamak`, `andolan`, `vibrato`), live ASCII contour, offline WAV/MP3 replay, and Matplotlib trajectory plotting.
+> **Current Status: Phases 1–4 Complete** — Dual audio capture, real-time continuous vocal F0 estimation, confidence scoring, independent tabla input-level monitoring, automatic tonic (`Sa`) detection, continuous Hindustani swara/saptak mapping, ornament-preserving pitch trajectory smoothing, real-time ornament recognition (`meend`, `kan`, `gamak`, `andolan`, `vibrato`), offline WAV/MP3 replay, Matplotlib trajectory plotting, **and the hybrid digital harmonium synthesizer with live continuous vocal pitch following**.
 >
-> Phases 4–10 (digital harmonium synthesizer, phrase/pause detection, raga-aware improvisation, tabla/taal tracking, tihai generation, mukhda recognition, Streamlit dashboard) are intentionally scaffolded only and **not yet implemented**.
+> Phases 5–10 (phrase/pause detection, raga-aware improvisation, tabla/taal tracking, tihai generation, mukhda recognition, Streamlit dashboard) are intentionally scaffolded only and **not yet implemented**.
 
 ---
 
@@ -12,17 +12,17 @@ A real-time AI accompaniment system designed to listen simultaneously to a Hindu
 
 ```text
 AI-Hindustani-Accompanist/
-├── main.py                       # Phases 1-3 CLI (--list-devices, --benchmark, --singer-wav, --plot-trajectory)
+├── main.py                       # Phases 1-4 CLI (capture, replay, plots, demo WAV, live harmonium)
 ├── requirements.txt              # Runtime dependencies
 ├── config/
-│   ├── settings.py               # Typed YAML config loader (Audio, Pitch, Music, Trajectory, Tabla, Monitor)
+│   ├── settings.py               # Typed YAML config loader (Audio, Pitch, Music, Trajectory, Harmonium, Tabla, Monitor)
 │   └── default_config.yaml       # Tunable defaults
 ├── audio/
 │   ├── devices.py                # PortAudio device discovery & resolution
 │   ├── ring_buffer.py            # Lock-free SPSC float32 ring buffer with overrun tracking
 │   ├── capture.py                # Non-blocking DualAudioCapture (separate, shared stereo, singer-only)
 │   ├── level_meter.py            # RMS, peak dBFS, peak-hold, clipping, noise floor, spike indicator
-│   └── replay.py                 # Offline .wav/.flac/.mp3/.m4a replay through the real-time pipeline
+│   └── replay.py                 # Offline .wav/.flac/.mp3/.m4a replay through Phases 1-3 pipeline
 ├── pitch/
 │   ├── base.py                   # PitchDetector interface & PitchEstimate dataclass
 │   ├── yin_detector.py           # Exact FFT-accelerated YIN continuous F0 estimator
@@ -31,14 +31,19 @@ AI-Hindustani-Accompanist/
 ├── music/
 │   ├── swara.py                  # Continuous SwaraMapper (just/equal), saptak labels, tonic parser
 │   ├── tonic_detector.py         # Streaming Sa/Pa/Ma harmonic-template tonic detector with manual override
-│   └── ornaments.py              # Streaming meend, kan (e.g. Sa->(Ga)->Re), gamak, andolan, vibrato detector
+│   └── ornaments.py              # Streaming meend, kan (Sa->(Ga)->Re), gamak, andolan, vibrato detector
+├── harmonium/                    # Phase 4: Hybrid Digital Harmonium Engine
+│   ├── registers.py              # 6 registers/couplers (bass, male, female, coupled_bm, coupled_mf, coupled_all)
+│   ├── synth.py                  # Free-reed additive + body formant EQ + bellows air + ADSR + continuous pitch + MIDI
+│   ├── output.py                 # Non-blocking PortAudio OutputStream + render_demo_wav()
+│   └── follower.py               # HarmoniumFollower bridging TrajectoryPoint -> HarmoniumEngine
 ├── rhythm/
 │   └── tabla_monitor.py          # Phase 1: independent tabla mic level monitoring (Phase 7: taal tracking)
 ├── dashboard/
-│   ├── cli_monitor.py            # Live Rich terminal UI with real-time pitch contour & ornaments
+│   ├── cli_monitor.py            # Live Rich terminal UI (contour, ornaments, harmonium output status)
 │   └── trajectory_plot.py        # Annotated Matplotlib PNG trajectory exporter
-├── tests/                        # Pytest suite (68 tests)
-├── raga/ harmonium/ accompaniment/ tihai/ models/ recordings/  # Reserved for later phases / local logs
+├── tests/                        # Pytest suite (74 tests)
+└── raga/ accompaniment/ tihai/ models/ recordings/  # Reserved for later phases / local logs
 ```
 
 ---
@@ -56,47 +61,44 @@ python -m pip install soundfile librosa matplotlib
 
 ## Usage
 
-### Live Monitoring (Phases 1–3)
+### 1. Hear the Digital Harmonium Right Away (No Microphone Needed!)
 ```powershell
-python main.py                                          # Default dual-channel mic array
-python main.py --silence-rms 0.0015                     # More sensitive gate for quiet laptop mics
-python main.py --tonic C#3 --tuning just                # Manual Sa override
-python main.py --singer-device 1 --tabla-device 2 --singer-channel 0 --tabla-channel 0
-python main.py --singer-only --record-csv recordings/live.csv --plot-trajectory recordings/live.png
+python main.py --render-harmonium-demo recordings/harmonium_demo.wav --harmonium-register coupled_bm --tonic 240
+```
+Renders a 7.6 s Hindustani phrase demonstrating sustained *Sa*, *meend* (`Sa → Pa`), *kan* (`Sa → (Ga) → Re`), *andolan* on *komal Ga*, and *gamak* returning to *Sa*.
+
+### 2. Offline Vocal Replay → Harmonium Accompaniment WAV + Plot
+```powershell
+python main.py --singer-wav recordings/your_singing.wav --output-wav recordings/harmonium_out.wav --plot-trajectory recordings/trajectory.png
 ```
 
-### Offline Replay (No Microphone Needed!)
-Drop any vocal recording (`.wav`, `.flac`, `.mp3`, `.m4a` — even from your phone!) into `recordings/` and run:
+### 3. Live Vocal-Following Harmonium (Use Headphones to Avoid Feedback!)
 ```powershell
-python main.py --singer-wav recordings/my_singing.wav --plot-trajectory recordings/my_plot.png
-python main.py --singer-wav recordings/my_singing.wav --tonic 240 --record-csv recordings/my_log.csv
+python main.py --play-harmonium --harmonium-register coupled_bm --harmonium-volume 0.55 --harmonium-timbre 0.55
+python main.py --play-harmonium --silence-rms 0.0015 --tonic C#3
 ```
 
-### Diagnostics & Tests
+### 4. Tests & Diagnostics
 ```powershell
+python -m pytest -v
 python main.py --list-devices
 python main.py --benchmark
-python -m pytest -v
 ```
 
 ---
 
-## Phase 3 Details (Trajectory & Ornaments)
+## Phase 4 Harmonium Synthesis Architecture & Measured Performance
 
-- **Ornament-safe smoothing (`pitch/trajectory.py`):**
-  - 3-point causal median despike suppresses isolated 1-frame YIN octave glitches without touching genuine ornaments lasting ≥ 2 frames.
-  - Velocity-adaptive **One-Euro filter** in cents space smooths micro-jitter on sustained notes (`min_cutoff_hz = 4.0`) and opens up dynamically (`beta = 0.015`) during fast glides, kan swaras, gamaks, and taans.
-  - **Raw `f0_hz` and `raw_cents_from_sa` are always preserved** alongside smoothed values.
-- **Ornament recognition (`music/ornaments.py`):**
-  - **Meend:** smooth directional glide (`>= 100 ms`, `>= 85¢`, monotonicity `>= 0.78`), emitted once settled at destination, recording all intermediate `passed_swaras`.
-  - **Kan swara / intermediate touch:** brief grace-note excursion (`>= 70¢` up, `>= 55¢` return, `15–180 ms` dwell) such as **`Sa → (Ga) → Re`**, landing cleanly on the settled destination swara.
-  - **Gamak:** rapid, deep oscillation (`3.2–10.5 Hz`, `>= 100¢` p2p).
-  - **Andolan:** slow, gentle oscillation (`0.7–3.2 Hz`, `25–130¢` p2p).
-  - **Vibrato:** fast, shallow modulation (`3.6–9.0 Hz`, `15–100¢` p2p).
+- **Hybrid synthesis (`harmonium/synth.py`):** Band-limited brass free-reed harmonic bank (18 partials, dynamically anti-aliased near Nyquist) + dual-reed detuning shimmer + 6 selectable octave couplers + stateful biquad wooden-body formant EQ + gated bellows air noise + soft `tanh` brass saturation + click-free ADSR + continuous per-sample phase accumulation and exponential pitch glide. No external SF2/soundfont download required.
+- **Measured render latency (this machine, `44100 Hz`, `256` sample block, `5.80 ms` budget):**
+  - `male` (2 reed ranks): `p50=0.557 ms`, `p95=0.776 ms`, `max=0.996 ms`
+  - `coupled_bm` (3 reed ranks): `p50=0.674 ms`, `p95=1.355 ms`, `max=1.427 ms`
+  - `coupled_all` (4 reed ranks): `p50=0.978 ms`, `p95=1.658 ms`, `max=1.861 ms`
+- **Measured Windows MME output stream (`[3] Speaker (Realtek(R) Audio)`):** `81` callbacks, `0` underflows, PortAudio reported output latency **`104.5 ms`** (standard deep MME buffer on Windows; use headphones + a WASAPI/ASIO audio interface for low-latency live stage monitoring).
 
 ---
 
 ## Known Limitations
 
-- Phase 3 ornament unit tests use **synthetic vocal-like WAV fixtures** (harmonic rolloff + breath noise + smooth envelopes) for deterministic verification, not a labeled corpus of human Hindustani classical recordings. Real-world recordings with heavy reverb, tanpura bleed, or overlapping rapid ornaments should be validated using `--singer-wav --plot-trajectory`.
-- On Windows AMD Microphone Arrays, built-in voice noise suppression can gate quiet singing to `-96 dBFS`; disable Audio Enhancements in Windows Sound Settings or use `--silence-rms 0.0015`.
+- The synthesizer is a physics-inspired hybrid additive/formant model (not multi-sampled from a physical Calcutta harmonium). An optional sample-layer path can be added in a future enhancement if desired.
+- Windows MME speaker output adds ~`104 ms` of driver buffering; use headphones during live `--play-harmonium` testing to prevent speaker-to-mic feedback loops.

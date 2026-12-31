@@ -1,4 +1,4 @@
-# AI Hindustani Classical Harmonium Accompanist - Phases 1-3 Configuration
+# AI Hindustani Classical Harmonium Accompanist - Phases 1-4 Configuration
 
 audio:
   sample_rate: 44100        # Hz (44100 or 48000 recommended on Windows)
@@ -44,6 +44,20 @@ trajectory:
   enable_despike: true      # 3-point causal median filter for isolated 1-frame octave glitches
   despike_threshold_cents: 250.0
   ornament_window_s: 1.6    # Sliding voiced window for ornament recognition
+
+harmonium:
+  enabled: false            # Enable live audio output (--play-harmonium)
+  output_device: null       # Device index, name substring, or null for default output
+  register: coupled_bm      # bass, male, female, coupled_bm, coupled_mf, coupled_all
+  volume: 0.55              # Master output volume [0.0 .. 1.0]
+  timbre: 0.55              # Reed brightness & nasal presence [0.0 .. 1.0]
+  attack_ms: 28.0           # Envelope attack (ms)
+  decay_ms: 65.0            # Envelope decay (ms)
+  sustain_level: 0.88       # Envelope sustain [0.1 .. 1.0]
+  release_ms: 130.0         # Envelope release (ms)
+  pitch_glide_ms: 10.0      # Per-sample exponential pitch-bend smoothing (ms)
+  breath_noise_level: 0.015 # Subtle bellows air noise level [0.0 .. 0.15]
+  hold_unvoiced_ms: 55.0    # Hysteresis across brief glottal/consonant dropouts (ms)
 
 tabla:
   frame_size: 512           # Samples (~11.6 ms energy window)

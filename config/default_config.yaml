@@ -1,0 +1,47 @@
+# AI Hindustani Classical Harmonium Accompanist - Phase 1 & 2 Configuration
+
+audio:
+  sample_rate: 44100        # Hz (44100 or 48000 recommended on Windows)
+  block_size: 256           # Samples per PortAudio callback (~5.8 ms at 44.1 kHz)
+  dtype: float32
+  ring_buffer_seconds: 2.0  # Lock-free SPSC buffer depth per input stream
+  singer_device: null       # Device index, name substring, or null for default input
+  tabla_device: null        # Device index, name substring, or null (auto-shared if same as singer)
+  singer_channel: 0         # 0-based channel index on singer device
+  tabla_channel: 1          # 0-based channel index on tabla device (or 0 for separate mono mic)
+  latency_hint: low         # PortAudio latency hint: 'low', 'high', or float seconds
+
+pitch:
+  algorithm: yin            # Phase 1 baseline: FFT-accelerated YIN
+  frame_size: 2048          # Samples (~46.4 ms window; resolves down to ~65 Hz cleanly)
+  hop_size: 256             # Samples (~5.8 ms update rate)
+  fmin_hz: 65.0             # Covers deep male kharaj (C2 ~ 65.4 Hz)
+  fmax_hz: 1100.0           # Covers high female / tar saptak taan (~C#6)
+  yin_threshold: 0.15       # CMND dip threshold (lower = stricter periodicity)
+  silence_rms_threshold: 0.008  # Minimum RMS (~ -42 dBFS) to consider frame voiced
+  min_confidence: 0.50      # Minimum combined confidence to flag as voiced
+  remove_dc: true           # Subtract frame mean before difference function
+
+music:
+  tonic_hz: null            # Manual Sa override in Hz (null = automatic detection)
+  tuning: just              # Swara tuning system: 'just' (default) or 'equal' (12-TET)
+  tonic_min_hz: 80.0        # Lower bound for auto-detected vocal Madhya Sa
+  tonic_max_hz: 450.0       # Upper bound for auto-detected vocal Madhya Sa
+  history_seconds: 20.0     # Rolling voiced-pitch window for tonic detection
+  min_voiced_frames: 20     # Minimum confident voiced frames before emitting auto Sa
+  update_interval_frames: 12  # Refresh auto Sa every N confident voiced frames
+  min_input_confidence: 0.65  # Ignore low-confidence pitch frames when estimating Sa
+  sigma_cents: 12.0         # Circular Gaussian smoothing width (cents)
+  pa_weight: 0.65           # Harmonic template weight for Pa (+702 cents)
+  ma_weight: 0.20           # Harmonic template weight for Ma (+498 cents)
+  stability_weighting: true # Emphasize sustained nyasa notes over fleeting glides
+
+tabla:
+  frame_size: 512           # Samples (~11.6 ms energy window)
+  clip_threshold: 0.98      # Linear amplitude threshold for clipping alert
+  activity_db_above_floor: 9.0  # dB above noise floor to mark input activity
+  peak_hold_decay_db_per_s: 12.0
+
+monitor:
+  refresh_hz: 15.0          # Terminal UI refresh rate (runs outside audio callback)
+  plain_log_interval_s: 0.1 # Interval for --plain mode output

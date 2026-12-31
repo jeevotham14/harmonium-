@@ -1,0 +1,14 @@
+# Phase 1 runtime dependencies (core audio capture, DSP pitch tracking, CLI monitor, tests)
+numpy>=1.26,<3.0
+scipy>=1.11,<2.0
+sounddevice>=0.4.6,<1.0
+PyYAML>=6.0,<7.0
+rich>=13.0,<16.0
+pytest>=8.0,<9.0
+
+# Planned for later phases (not required to run Phase 1):
+# librosa>=0.10        # Offline music analysis & validation
+# soundfile>=0.12      # WAV recording/replay
+# torch>=2.2           # ML models / neural pitch tracking (torchcrepe)
+# matplotlib>=3.8      # Pitch trajectory plots
+# streamlit>=1.32      # Web control dashboard

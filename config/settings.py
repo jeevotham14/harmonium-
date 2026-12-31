@@ -1,0 +1,206 @@
+"""Typed configuration dataclasses with validation and YAML loading."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Optional, Union
+
+import yaml
+
+DeviceRef = Optional[Union[int, str]]
+DEFAULT_CONFIG_PATH = Path(__file__).with_name("default_config.yaml")
+
+
+@dataclass
+class AudioConfig:
+    sample_rate: int = 44100
+    block_size: int = 256
+    dtype: str = "float32"
+    ring_buffer_seconds: float = 2.0
+    singer_device: DeviceRef = None
+    tabla_device: DeviceRef = None
+    singer_channel: int = 0
+    tabla_channel: int = 1
+    latency_hint: Union[str, float] = "low"
+
+    def validate(self) -> None:
+        if self.sample_rate <= 0:
+            raise ValueError(f"sample_rate must be positive, got {self.sample_rate}")
+        if self.block_size <= 0:
+            raise ValueError(f"block_size must be positive, got {self.block_size}")
+        if self.dtype != "float32":
+            raise ValueError(f"Only float32 audio dtype is supported in Phase 1, got {self.dtype!r}")
+        if self.ring_buffer_seconds <= 0.1:
+            raise ValueError(
+                f"ring_buffer_seconds must be > 0.1, got {self.ring_buffer_seconds}"
+            )
+        if self.singer_channel < 0:
+            raise ValueError(f"singer_channel must be >= 0, got {self.singer_channel}")
+        if self.tabla_channel < 0:
+            raise ValueError(f"tabla_channel must be >= 0, got {self.tabla_channel}")
+
+
+@dataclass
+class PitchConfig:
+    algorithm: str = "yin"
+    frame_size: int = 2048
+    hop_size: int = 256
+    fmin_hz: float = 65.0
+    fmax_hz: float = 1100.0
+    yin_threshold: float = 0.15
+    silence_rms_threshold: float = 0.008
+    min_confidence: float = 0.50
+    remove_dc: bool = True
+
+    def validate(self, sample_rate: int) -> None:
+        if self.algorithm not in {"yin"}:
+            raise ValueError(
+                f"Unsupported pitch algorithm {self.algorithm!r} in Phase 1 (supported: 'yin')"
+            )
+        if self.frame_size < 128:
+            raise ValueError(f"frame_size must be >= 128, got {self.frame_size}")
+        if self.hop_size <= 0 or self.hop_size > self.frame_size:
+            raise ValueError(
+                f"hop_size must satisfy 0 < hop_size <= frame_size, "
+                f"got hop_size={self.hop_size}, frame_size={self.frame_size}"
+            )
+        if not (0.0 < self.fmin_hz < self.fmax_hz < sample_rate / 2.0):
+            raise ValueError(
+                f"Require 0 < fmin_hz < fmax_hz < Nyquist ({sample_rate / 2.0:.1f} Hz), "
+                f"got fmin={self.fmin_hz}, fmax={self.fmax_hz}"
+            )
+        max_lag = int(sample_rate / self.fmin_hz)
+        if max_lag >= self.frame_size - 2:
+            raise ValueError(
+                f"frame_size ({self.frame_size}) is too small for fmin_hz={self.fmin_hz} Hz "
+                f"at {sample_rate} Hz (need > {max_lag + 2} samples)"
+            )
+        if not (0.01 <= self.yin_threshold <= 0.99):
+            raise ValueError(f"yin_threshold must be in [0.01, 0.99], got {self.yin_threshold}")
+        if self.silence_rms_threshold < 0.0:
+            raise ValueError(
+                f"silence_rms_threshold must be >= 0, got {self.silence_rms_threshold}"
+            )
+        if not (0.0 <= self.min_confidence <= 1.0):
+            raise ValueError(f"min_confidence must be in [0, 1], got {self.min_confidence}")
+
+
+@dataclass
+class MusicConfig:
+    tonic_hz: Optional[float] = None
+    tuning: str = "just"
+    tonic_min_hz: float = 80.0
+    tonic_max_hz: float = 450.0
+    history_seconds: float = 20.0
+    min_voiced_frames: int = 20
+    update_interval_frames: int = 12
+    min_input_confidence: float = 0.65
+    sigma_cents: float = 12.0
+    pa_weight: float = 0.65
+    ma_weight: float = 0.20
+    stability_weighting: bool = True
+
+    def validate(self) -> None:
+        if self.tonic_hz is not None and not (20.0 < self.tonic_hz < 2000.0):
+            raise ValueError(f"music.tonic_hz must be in (20, 2000), got {self.tonic_hz}")
+        if self.tuning not in {"just", "equal"}:
+            raise ValueError(f"music.tuning must be 'just' or 'equal', got {self.tuning!r}")
+        if not (20.0 < self.tonic_min_hz < self.tonic_max_hz < 2000.0):
+            raise ValueError(
+                f"Invalid tonic bounds [{self.tonic_min_hz}, {self.tonic_max_hz}]"
+            )
+        if self.history_seconds <= 0.5:
+            raise ValueError(f"music.history_seconds must be > 0.5, got {self.history_seconds}")
+        if self.min_voiced_frames < 1:
+            raise ValueError("music.min_voiced_frames must be >= 1")
+        if self.update_interval_frames < 1:
+            raise ValueError("music.update_interval_frames must be >= 1")
+        if not (0.0 <= self.min_input_confidence <= 1.0):
+            raise ValueError("music.min_input_confidence must be in [0, 1]")
+        if self.sigma_cents <= 0.0:
+            raise ValueError("music.sigma_cents must be > 0")
+        if not (0.0 <= self.pa_weight <= 1.0) or not (0.0 <= self.ma_weight <= 1.0):
+            raise ValueError("music.pa_weight and music.ma_weight must be in [0, 1]")
+        if self.pa_weight >= 1.0:
+            raise ValueError("music.pa_weight must be < 1.0 to avoid Sa/Pa inversion")
+
+
+@dataclass
+class TablaConfig:
+    frame_size: int = 512
+    clip_threshold: float = 0.98
+    activity_db_above_floor: float = 9.0
+    peak_hold_decay_db_per_s: float = 12.0
+
+    def validate(self) -> None:
+        if self.frame_size <= 0:
+            raise ValueError(f"tabla.frame_size must be positive, got {self.frame_size}")
+        if not (0.1 <= self.clip_threshold <= 1.0):
+            raise ValueError(
+                f"tabla.clip_threshold must be in [0.1, 1.0], got {self.clip_threshold}"
+            )
+        if self.activity_db_above_floor < 0.0:
+            raise ValueError("tabla.activity_db_above_floor must be >= 0")
+
+
+@dataclass
+class MonitorConfig:
+    refresh_hz: float = 15.0
+    plain_log_interval_s: float = 0.1
+
+    def validate(self) -> None:
+        if self.refresh_hz <= 0:
+            raise ValueError(f"monitor.refresh_hz must be positive, got {self.refresh_hz}")
+        if self.plain_log_interval_s <= 0:
+            raise ValueError("monitor.plain_log_interval_s must be positive")
+
+
+@dataclass
+class AppConfig:
+    audio: AudioConfig = field(default_factory=AudioConfig)
+    pitch: PitchConfig = field(default_factory=PitchConfig)
+    music: MusicConfig = field(default_factory=MusicConfig)
+    tabla: TablaConfig = field(default_factory=TablaConfig)
+    monitor: MonitorConfig = field(default_factory=MonitorConfig)
+
+    def validate(self) -> None:
+        self.audio.validate()
+        self.pitch.validate(self.audio.sample_rate)
+        self.music.validate()
+        self.tabla.validate()
+        self.monitor.validate()
+
+
+def _merge_dataclass(cls: type, data: Optional[dict[str, Any]]) -> Any:
+    if not data:
+        return cls()
+    valid_fields = set(cls.__dataclass_fields__.keys())
+    unknown = set(data.keys()) - valid_fields
+    if unknown:
+        raise ValueError(f"Unknown config keys for {cls.__name__}: {sorted(unknown)}")
+    return cls(**data)
+
+
+def load_config(path: Optional[Union[str, Path]] = None) -> AppConfig:
+    """Load AppConfig from a YAML file (defaults to config/default_config.yaml)."""
+    config_path = Path(path) if path is not None else DEFAULT_CONFIG_PATH
+    if not config_path.exists():
+        raise FileNotFoundError(f"Configuration file not found: {config_path}")
+    with config_path.open("r", encoding="utf-8") as fh:
+        raw = yaml.safe_load(fh) or {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"Configuration root must be a mapping, got {type(raw).__name__}")
+    allowed_sections = {"audio", "pitch", "music", "tabla", "monitor"}
+    unknown_sections = set(raw.keys()) - allowed_sections
+    if unknown_sections:
+        raise ValueError(f"Unknown config sections: {sorted(unknown_sections)}")
+    cfg = AppConfig(
+        audio=_merge_dataclass(AudioConfig, raw.get("audio")),
+        pitch=_merge_dataclass(PitchConfig, raw.get("pitch")),
+        music=_merge_dataclass(MusicConfig, raw.get("music")),
+        tabla=_merge_dataclass(TablaConfig, raw.get("tabla")),
+        monitor=_merge_dataclass(MonitorConfig, raw.get("monitor")),
+    )
+    cfg.validate()
+    return cfg

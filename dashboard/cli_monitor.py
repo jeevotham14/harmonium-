@@ -1,0 +1,262 @@
+"""Phase 1 & 2 live terminal monitor (runs completely outside the audio callbacks)."""
+
+from __future__ import annotations
+
+from typing import Optional
+
+from audio.capture import DualCaptureDiagnostics
+from audio.level_meter import LevelMetrics
+from music.swara import SwaraReading
+from music.tonic_detector import TonicEstimate
+from pitch.base import PitchEstimate
+from pitch.pipeline import LatencyStats
+from rhythm.tabla_monitor import TablaMonitorSnapshot
+
+try:
+    from rich.panel import Panel
+    from rich.table import Table
+    from rich.text import Text
+except Exception:  # pragma: no cover
+    Panel = None  # type: ignore[assignment]
+    Table = None  # type: ignore[assignment]
+    Text = None  # type: ignore[assignment]
+
+
+def _ascii_bar(fraction: float, width: int = 24) -> str:
+    clamped = max(0.0, min(1.0, fraction))
+    filled = int(round(clamped * width))
+    return "#" * filled + "-" * (width - filled)
+
+
+def _deviation_meter(dev_cents: float, width: int = 21) -> str:
+    """Render a centered cent-deviation gauge spanning [-50, +50] cents."""
+    half = width // 2
+    clamped = max(-50.0, min(50.0, dev_cents))
+    pos = half + int(round((clamped / 50.0) * half))
+    chars = ["-"] * width
+    chars[half] = "|"
+    chars[pos] = "O"
+    return "[" + "".join(chars) + "]"
+
+
+def _dbfs_to_fraction(dbfs: float, floor_db: float = -60.0) -> float:
+    if dbfs <= floor_db:
+        return 0.0
+    if dbfs >= 0.0:
+        return 1.0
+    return (dbfs - floor_db) / (0.0 - floor_db)
+
+
+def format_plain_line(
+    elapsed_s: float,
+    pitch: Optional[PitchEstimate],
+    singer_level: Optional[LevelMetrics],
+    tabla: Optional[TablaMonitorSnapshot],
+    diag: DualCaptureDiagnostics,
+    latency: LatencyStats,
+    tonic: Optional[TonicEstimate] = None,
+    swara: Optional[SwaraReading] = None,
+) -> str:
+    if pitch is not None and pitch.voiced:
+        f0_str = f"{pitch.f0_hz:7.2f} Hz"
+        conf_str = f"{pitch.confidence * 100:5.1f}%"
+        voice_str = "VOICED  "
+    elif pitch is not None:
+        f0_str = "   ---  Hz"
+        conf_str = f"{pitch.confidence * 100:5.1f}%"
+        voice_str = "UNVOICED"
+    else:
+        f0_str = "   ---  Hz"
+        conf_str = "  ---%"
+        voice_str = "WAITING "
+
+    if tonic is not None and tonic.sa_hz is not None:
+        sa_part = f"Sa={tonic.sa_hz:6.2f}({tonic.note_label}/{tonic.source})"
+    elif tonic is not None:
+        sa_part = f"Sa=calibrating({tonic.voiced_samples})"
+    else:
+        sa_part = "Sa=---"
+
+    if swara is not None and pitch is not None and pitch.voiced:
+        swara_part = f"swara={swara.display_symbol:>3} ({swara.deviation_cents:+5.1f}c)"
+    else:
+        swara_part = "swara=---"
+
+    s_db = f"{singer_level.rms_dbfs:6.1f} dBFS" if singer_level else "   --- dBFS"
+    if diag.tabla.enabled and tabla is not None:
+        t_db = f"{tabla.level.rms_dbfs:6.1f} dBFS"
+        t_state = "CLIP!" if tabla.level.clipped else ("ACTIVE" if tabla.level.is_active else "quiet ")
+        t_part = f"tabla={t_db}[{t_state}]"
+    elif diag.tabla.enabled:
+        t_part = "tabla=waiting"
+    else:
+        t_part = "tabla=OFF"
+
+    overruns = diag.singer.buffer_stats.overrun_count + diag.tabla.buffer_stats.overrun_count
+    return (
+        f"[{elapsed_s:6.1f}s] {voice_str} F0={f0_str} conf={conf_str} | "
+        f"{sa_part} {swara_part} | s={s_db} {t_part} | "
+        f"dsp={latency.dsp_last_ms:4.2f}ms ovr={overruns}"
+    )
+
+
+def build_rich_renderable(
+    elapsed_s: float,
+    pitch: Optional[PitchEstimate],
+    singer_level: Optional[LevelMetrics],
+    tabla: Optional[TablaMonitorSnapshot],
+    diag: DualCaptureDiagnostics,
+    latency: LatencyStats,
+    tonic: Optional[TonicEstimate] = None,
+    swara: Optional[SwaraReading] = None,
+):
+    """Build a flicker-free Rich layout table for Phase 1 & 2 monitoring."""
+    if Table is None or Panel is None or Text is None:
+        return format_plain_line(
+            elapsed_s, pitch, singer_level, tabla, diag, latency, tonic=tonic, swara=swara
+        )
+
+    table = Table(expand=True, show_header=True, header_style="bold cyan")
+    table.add_column("Subsystem", style="bold", width=22)
+    table.add_column("Status / Live Reading")
+
+    drift_str = (
+        f" | Stream delta: {diag.sample_drift_ms:+.1f} ms"
+        if diag.sample_drift_ms is not None
+        else ""
+    )
+    table.add_row(
+        "Capture Topology",
+        f"mode={diag.mode.upper()} | {diag.sample_rate} Hz | block={diag.block_size} "
+        f"({diag.block_size / diag.sample_rate * 1000:.1f} ms) | elapsed={elapsed_s:.1f}s{drift_str}",
+    )
+
+    # Vocal pitch readout (raw continuous F0 — NOT quantized)
+    if pitch is None:
+        pitch_text = Text("Waiting for first vocal frame...", style="dim")
+    elif pitch.voiced:
+        bar = _ascii_bar(pitch.confidence, width=18)
+        pitch_text = Text()
+        pitch_text.append("VOICED   ", style="bold green")
+        pitch_text.append(f"F0 = {pitch.f0_hz:7.2f} Hz", style="bold white")
+        pitch_text.append(f"  |  Confidence [{bar}] {pitch.confidence * 100:5.1f}%  ")
+        pitch_text.append(f"(CMND={pitch.aperiodicity:.3f})", style="dim")
+    else:
+        bar = _ascii_bar(pitch.confidence, width=18)
+        pitch_text = Text()
+        pitch_text.append("UNVOICED ", style="yellow")
+        pitch_text.append("F0 =    ---  Hz", style="dim")
+        pitch_text.append(f"  |  Confidence [{bar}] {pitch.confidence * 100:5.1f}%  ")
+        pitch_text.append(f"(RMS={pitch.rms_dbfs:.1f} dBFS)", style="dim")
+    table.add_row("Vocal Pitch (YIN)", pitch_text)
+
+    # Tonic (Sa) readout
+    if tonic is None or tonic.sa_hz is None:
+        seen = tonic.voiced_samples if tonic is not None else 0
+        tonic_text = Text(
+            f"CALIBRATING  (sing sustained Sa/alap to lock tonic; {seen} voiced frames seen)",
+            style="yellow",
+        )
+    else:
+        src_style = "bold cyan" if tonic.source == "manual" else ("bold green" if tonic.confidence >= 0.65 else "yellow")
+        bar = _ascii_bar(tonic.confidence, width=16)
+        tonic_text = Text()
+        tonic_text.append(f"{tonic.source.upper():<7} ", style=src_style)
+        tonic_text.append(f"Sa = {tonic.sa_hz:6.2f} Hz", style="bold white")
+        tonic_text.append(f" (~{tonic.note_label} {tonic.note_cents_off:+.1f}c)")
+        tonic_text.append(f"  |  [{bar}] {tonic.confidence * 100:5.1f}%", style="dim")
+        if tonic.source == "auto" and len(tonic.top_candidates) > 1:
+            alts = ", ".join(
+                f"{c.note_label} {c.hz:.1f}Hz ({c.score * 100:.0f}%)"
+                for c in tonic.top_candidates[1:3]
+            )
+            tonic_text.append(f"\nOther candidates: {alts}", style="dim")
+    table.add_row("Tonic (Sa)", tonic_text)
+
+    # Hindustani swara mapping (continuous deviation preserved)
+    if swara is None or pitch is None or not pitch.voiced:
+        swara_text = Text("Waiting for voiced pitch and tonic...", style="dim")
+    else:
+        gauge = _deviation_meter(swara.deviation_cents, width=21)
+        dev_style = (
+            "bold green"
+            if abs(swara.deviation_cents) <= 15.0
+            else ("yellow" if abs(swara.deviation_cents) <= 30.0 else "magenta")
+        )
+        swara_text = Text()
+        swara_text.append(f"{swara.display_symbol:>3}  ", style="bold cyan")
+        swara_text.append(f"{swara.swara_name:<22}", style="bold white")
+        swara_text.append(f" | {swara.saptak_name:<7} | ")
+        swara_text.append(f"{gauge} {swara.deviation_cents:+5.1f}c", style=dev_style)
+        swara_text.append(
+            f"\nContinuous: {swara.cents_from_sa:+7.1f}c from Sa | "
+            f"ratio={swara.ratio_to_sa:.4f} | tuning={swara.tuning}",
+            style="dim",
+        )
+    table.add_row("Swara Estimate", swara_text)
+
+    # Singer mic status
+    s_diag = diag.singer
+    if singer_level is not None:
+        s_bar = _ascii_bar(_dbfs_to_fraction(singer_level.rms_dbfs), width=18)
+        s_clip = " [CLIP!]" if singer_level.clipped else ""
+        s_text = Text()
+        s_text.append(
+            f"[{s_bar}] RMS {singer_level.rms_dbfs:6.1f} dBFS | "
+            f"Peak {singer_level.peak_dbfs:6.1f} dBFS{s_clip}\n",
+            style="red" if singer_level.clipped else "white",
+        )
+        s_text.append(
+            f"Device [{s_diag.device_index}] {s_diag.device_name} (ch {s_diag.channel}) | "
+            f"cb={s_diag.callback_count} | PA_ovr={s_diag.status_overflows} | "
+            f"buf_ovr={s_diag.buffer_stats.overrun_count} | clips={singer_level.clip_count}",
+            style="dim",
+        )
+    else:
+        s_text = Text(f"Device [{s_diag.device_index}] {s_diag.device_name} (ch {s_diag.channel}) - waiting", style="dim")
+    table.add_row("Singer Mic (Ch 1)", s_text)
+
+    # Tabla mic status (independent level monitor — Phase 7 handles taal tracking)
+    t_diag = diag.tabla
+    if not t_diag.enabled:
+        t_text = Text("Disabled (--singer-only mode). Pass --tabla-device or use stereo input.", style="dim")
+    elif tabla is not None:
+        lv = tabla.level
+        t_bar = _ascii_bar(_dbfs_to_fraction(lv.rms_dbfs), width=18)
+        state = "CLIP!" if lv.clipped else ("ACTIVE" if lv.is_active else "quiet")
+        state_style = "bold red" if lv.clipped else ("bold green" if lv.is_active else "dim")
+        t_text = Text()
+        t_text.append(f"[{t_bar}] RMS {lv.rms_dbfs:6.1f} dBFS | Hold {lv.peak_hold_dbfs:6.1f} dBFS | ")
+        t_text.append(state, style=state_style)
+        t_text.append(f" | Floor {lv.noise_floor_dbfs:5.1f} dB | Spikes {tabla.spike_count}\n")
+        t_text.append(
+            f"Device [{t_diag.device_index}] {t_diag.device_name} (ch {t_diag.channel}) | "
+            f"cb={t_diag.callback_count} | PA_ovr={t_diag.status_overflows} | "
+            f"buf_ovr={t_diag.buffer_stats.overrun_count} | clips={lv.clip_count}",
+            style="dim",
+        )
+    else:
+        t_text = Text(f"Device [{t_diag.device_index}] {t_diag.device_name} (ch {t_diag.channel}) - waiting", style="dim")
+    table.add_row("Tabla Mic (Level Only)", t_text)
+
+    # Honest latency breakdown
+    est_total_ms = (
+        s_diag.reported_latency_ms + latency.queue_wait_ms + latency.dsp_mean_ms + latency.window_group_delay_ms
+    )
+    lat_text = (
+        f"DSP compute: last={latency.dsp_last_ms:.2f} ms | avg={latency.dsp_mean_ms:.2f} ms | "
+        f"p95={latency.dsp_p95_ms:.2f} ms | max={latency.dsp_max_ms:.2f} ms\n"
+        f"Queue wait: {latency.queue_wait_ms:.2f} ms | "
+        f"PortAudio input: {s_diag.reported_latency_ms:.1f} ms | "
+        f"Window half-len: {latency.window_group_delay_ms:.1f} ms "
+        f"(est. capture-to-F0 ~ {est_total_ms:.1f} ms)\n"
+        f"Frames: {latency.frames_processed} processed, {latency.voiced_frames} voiced"
+    )
+    table.add_row("Latency Breakdown", Text(lat_text))
+
+    return Panel(
+        table,
+        title="AI Hindustani Classical Harmonium Accompanist - Phase 1 & 2 Monitor",
+        subtitle="Continuous F0 + automatic tonic (Sa) + swara mapping + tabla level (Ctrl+C to stop)",
+        border_style="cyan",
+    )

@@ -1,0 +1,484 @@
+"""AI Hindustani Classical Harmonium Accompanist - Phase 1 & 2 Entry Point.
+
+Phase 1 scope:
+1. Separate singer and tabla audio capture (two mics or multichannel interface).
+2. Real-time continuous vocal F0 estimation (FFT-accelerated YIN).
+3. Reliable periodicity + RMS pitch confidence estimate.
+4. Live frequency & diagnostics display (Rich terminal UI or --plain).
+5. Independent tabla input-level monitoring (RMS, peak hold, clipping, spikes).
+6. Measured latency breakdown and optional CSV logging for real-singer validation.
+
+Phase 2 scope:
+7. Automatic tonic (Sa) detection using a raga-agnostic Sa/Pa/Ma harmonic template
+   with stability weighting and manual override (--tonic).
+8. Continuous Hindustani swara & saptak mapping preserving microtonal cent deviation.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import sys
+import time
+from pathlib import Path
+from typing import Optional
+
+import numpy as np
+
+from audio.capture import DualAudioCapture
+from audio.devices import format_device_table, list_devices
+from audio.level_meter import LevelMeter, LevelMetrics
+from config.settings import AppConfig, load_config
+from dashboard.cli_monitor import build_rich_renderable, format_plain_line
+from music.swara import SwaraMapper, SwaraReading, parse_tonic_spec
+from music.tonic_detector import TonicDetector, TonicEstimate
+from pitch.base import PitchEstimate
+from pitch.pipeline import VocalPitchPipeline
+from pitch.yin_detector import YinPitchDetector
+from rhythm.tabla_monitor import TablaInputMonitor, TablaMonitorSnapshot
+
+
+def _parse_device_arg(value: Optional[str]):
+    if value is None:
+        return None
+    stripped = value.strip()
+    if stripped.isdigit():
+        return int(stripped)
+    return stripped
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="AI Hindustani Classical Harmonium Accompanist (Phase 1)"
+    )
+    parser.add_argument(
+        "--list-devices",
+        action="store_true",
+        help="List all available audio input/output devices and exit.",
+    )
+    parser.add_argument(
+        "--benchmark",
+        action="store_true",
+        help="Run a synthetic CPU benchmark for YIN accuracy and latency, then exit.",
+    )
+    parser.add_argument(
+        "--config",
+        type=str,
+        default=None,
+        help="Path to YAML config file (default: config/default_config.yaml).",
+    )
+    parser.add_argument("--singer-device", type=str, default=None, help="Singer mic index or name.")
+    parser.add_argument("--tabla-device", type=str, default=None, help="Tabla mic index or name.")
+    parser.add_argument("--singer-channel", type=int, default=None, help="0-based singer channel.")
+    parser.add_argument("--tabla-channel", type=int, default=None, help="0-based tabla channel.")
+    parser.add_argument(
+        "--singer-only",
+        action="store_true",
+        help="Run with singer microphone only (disables tabla capture).",
+    )
+    parser.add_argument("--sample-rate", type=int, default=None, help="Sample rate in Hz.")
+    parser.add_argument("--block-size", type=int, default=None, help="Audio callback block size.")
+    parser.add_argument("--fmin", type=float, default=None, help="Minimum detectable F0 in Hz.")
+    parser.add_argument("--fmax", type=float, default=None, help="Maximum detectable F0 in Hz.")
+    parser.add_argument("--yin-threshold", type=float, default=None, help="YIN CMND threshold.")
+    parser.add_argument(
+        "--silence-rms",
+        type=float,
+        default=None,
+        help="Minimum linear RMS amplitude to classify a frame as voiced.",
+    )
+    parser.add_argument(
+        "--tonic",
+        type=str,
+        default=None,
+        help="Manual tonic (Sa) override in Hz (e.g. '240') or note (e.g. 'C#3', 'D4').",
+    )
+    parser.add_argument(
+        "--tuning",
+        type=str,
+        choices=("just", "equal"),
+        default=None,
+        help="Swara tuning reference: 'just' (default) or 'equal' (12-TET).",
+    )
+    parser.add_argument(
+        "--duration",
+        type=float,
+        default=None,
+        help="Automatically stop after N seconds (useful for tests).",
+    )
+    parser.add_argument(
+        "--plain",
+        action="store_true",
+        help="Print plain newline log lines instead of live Rich UI.",
+    )
+    parser.add_argument(
+        "--record-csv",
+        type=str,
+        default=None,
+        help="Optional CSV path to log raw F0, confidence, singer dBFS, and tabla dBFS.",
+    )
+    return parser
+
+
+def apply_overrides(cfg: AppConfig, args: argparse.Namespace) -> AppConfig:
+    if args.singer_device is not None:
+        cfg.audio.singer_device = _parse_device_arg(args.singer_device)
+    if args.tabla_device is not None:
+        cfg.audio.tabla_device = _parse_device_arg(args.tabla_device)
+    if args.singer_channel is not None:
+        cfg.audio.singer_channel = args.singer_channel
+    if args.tabla_channel is not None:
+        cfg.audio.tabla_channel = args.tabla_channel
+    if args.sample_rate is not None:
+        cfg.audio.sample_rate = args.sample_rate
+    if args.block_size is not None:
+        cfg.audio.block_size = args.block_size
+    if args.fmin is not None:
+        cfg.pitch.fmin_hz = args.fmin
+    if args.fmax is not None:
+        cfg.pitch.fmax_hz = args.fmax
+    if args.yin_threshold is not None:
+        cfg.pitch.yin_threshold = args.yin_threshold
+    if args.silence_rms is not None:
+        cfg.pitch.silence_rms_threshold = args.silence_rms
+    if args.tonic is not None:
+        cfg.music.tonic_hz = parse_tonic_spec(args.tonic)
+    if args.tuning is not None:
+        cfg.music.tuning = args.tuning
+    cfg.validate()
+    return cfg
+
+
+def run_benchmark(cfg: AppConfig) -> int:
+    """Measure real YIN DSP compute latency and synthetic harmonic pitch accuracy."""
+    sr = cfg.audio.sample_rate
+    detector = YinPitchDetector(sr, cfg.pitch)
+    rng = np.random.default_rng(42)
+
+    test_freqs = [82.41, 110.0, 146.83, 196.0, 261.63, 329.63, 440.0, 587.33, 880.0]
+    t = np.arange(cfg.pitch.frame_size, dtype=np.float64) / float(sr)
+
+    print(
+        f"Phase 1 YIN Benchmark | sr={sr} Hz | frame={cfg.pitch.frame_size} "
+        f"({cfg.pitch.frame_size / sr * 1000:.1f} ms) | hop={cfg.pitch.hop_size} "
+        f"({cfg.pitch.hop_size / sr * 1000:.1f} ms)"
+    )
+    print("-" * 78)
+    print(f"{'Target Hz':>10} {'Measured Hz':>12} {'Err (cents)':>12} {'Conf':>8} {'DSP (ms)':>10}")
+
+    dsp_times: list[float] = []
+    # Warm-up pass
+    warm = (0.3 * np.sin(2.0 * np.pi * 220.0 * t)).astype(np.float32)
+    for _ in range(10):
+        detector.detect(warm)
+
+    for freq in test_freqs:
+        # Harmonic vocal-like tone (fundamental + 3 harmonics + slight noise)
+        sig = (
+            0.35 * np.sin(2.0 * np.pi * freq * t)
+            + 0.20 * np.sin(2.0 * np.pi * 2.0 * freq * t + 0.3)
+            + 0.12 * np.sin(2.0 * np.pi * 3.0 * freq * t + 0.7)
+            + 0.05 * np.sin(2.0 * np.pi * 4.0 * freq * t + 1.1)
+            + 0.005 * rng.standard_normal(t.size)
+        ).astype(np.float32)
+
+        est = None
+        for _ in range(25):
+            est = detector.detect(sig)
+            dsp_times.append(est.dsp_time_ms)
+        assert est is not None
+        cents_err = 1200.0 * np.log2(est.f0_hz / freq) if est.voiced and est.f0_hz > 0 else float("nan")
+        print(
+            f"{freq:10.2f} {est.f0_hz:12.2f} {cents_err:+12.2f} "
+            f"{est.confidence * 100:7.1f}% {est.dsp_time_ms:10.3f}"
+        )
+
+    arr = np.asarray(dsp_times, dtype=np.float64)
+    hop_budget_ms = (cfg.pitch.hop_size / float(sr)) * 1000.0
+    print("-" * 78)
+    print(
+        f"Measured DSP time ({arr.size} voiced frames): "
+        f"p50={np.percentile(arr, 50):.3f} ms | "
+        f"p95={np.percentile(arr, 95):.3f} ms | "
+        f"max={np.max(arr):.3f} ms | "
+        f"hop budget={hop_budget_ms:.2f} ms"
+    )
+    print(
+        "Note: Hardware audio I/O latency and window group delay "
+        f"({0.5 * cfg.pitch.frame_size / sr * 1000:.1f} ms) are additional to DSP time."
+    )
+    return 0
+
+
+def _print_summary(
+    elapsed_s: float,
+    capture: DualAudioCapture,
+    pipeline: VocalPitchPipeline,
+    tabla_monitor: TablaInputMonitor,
+    tonic_detector: TonicDetector,
+) -> None:
+    diag = capture.diagnostics()
+    lat = pipeline.latency_stats()
+    voiced_pct = (100.0 * lat.voiced_frames / lat.frames_processed) if lat.frames_processed else 0.0
+    t_snap = tabla_monitor.latest
+    tonic = tonic_detector.current
+
+    print("\n--- Session Summary ---")
+    print(f"Duration:        {elapsed_s:.2f} s")
+    print(f"Capture mode:    {diag.mode} ({diag.sample_rate} Hz, block {diag.block_size})")
+    if tonic.sa_hz is not None:
+        print(
+            f"Tonic (Sa):      {tonic.sa_hz:.2f} Hz (~{tonic.note_label} {tonic.note_cents_off:+.1f}c) | "
+            f"source={tonic.source} | confidence={tonic.confidence * 100:.1f}% | "
+            f"obs={tonic.voiced_samples}"
+        )
+    else:
+        print(f"Tonic (Sa):      not yet locked (calibrating, {tonic.voiced_samples} voiced obs)")
+    print(
+        f"Singer stream:   [{diag.singer.device_index}] {diag.singer.device_name} "
+        f"(ch {diag.singer.channel}) | cb={diag.singer.callback_count} | "
+        f"PA_ovr={diag.singer.status_overflows} | buf_ovr={diag.singer.buffer_stats.overrun_count} | "
+        f"PA_latency={diag.singer.reported_latency_ms:.1f} ms"
+    )
+    if diag.tabla.enabled:
+        spikes = t_snap.spike_count if t_snap else 0
+        print(
+            f"Tabla stream:    [{diag.tabla.device_index}] {diag.tabla.device_name} "
+            f"(ch {diag.tabla.channel}) | cb={diag.tabla.callback_count} | "
+            f"PA_ovr={diag.tabla.status_overflows} | buf_ovr={diag.tabla.buffer_stats.overrun_count} | "
+            f"PA_latency={diag.tabla.reported_latency_ms:.1f} ms | spikes={spikes}"
+        )
+    else:
+        print("Tabla stream:    disabled (--singer-only)")
+    print(
+        f"Pitch frames:    {lat.frames_processed} total | {lat.voiced_frames} voiced ({voiced_pct:.1f}%)"
+    )
+    print(
+        f"DSP latency:     avg={lat.dsp_mean_ms:.3f} ms | p95={lat.dsp_p95_ms:.3f} ms | "
+        f"max={lat.dsp_max_ms:.3f} ms (hop budget={pipeline.hop_size / diag.sample_rate * 1000:.2f} ms)"
+    )
+    print(f"Window delay:    {lat.window_group_delay_ms:.1f} ms (window len {lat.window_length_ms:.1f} ms)")
+
+
+def _create_tonic_detector(cfg: AppConfig) -> TonicDetector:
+    hop_rate = cfg.audio.sample_rate / float(cfg.pitch.hop_size)
+    max_obs = max(cfg.music.min_voiced_frames * 2, int(round(cfg.music.history_seconds * hop_rate)))
+    return TonicDetector(
+        min_tonic_hz=cfg.music.tonic_min_hz,
+        max_tonic_hz=cfg.music.tonic_max_hz,
+        max_observations=max_obs,
+        min_voiced_frames=cfg.music.min_voiced_frames,
+        update_interval_frames=cfg.music.update_interval_frames,
+        min_input_confidence=cfg.music.min_input_confidence,
+        sigma_cents=cfg.music.sigma_cents,
+        pa_weight=cfg.music.pa_weight,
+        ma_weight=cfg.music.ma_weight,
+        stability_weighting=cfg.music.stability_weighting,
+        manual_tonic_hz=cfg.music.tonic_hz,
+    )
+
+
+def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
+    capture = DualAudioCapture(cfg.audio, singer_only=args.singer_only)
+    pipeline = VocalPitchPipeline(cfg.audio.sample_rate, cfg.pitch)
+    singer_meter = LevelMeter(cfg.audio.sample_rate, clip_threshold=cfg.tabla.clip_threshold)
+    tabla_monitor = TablaInputMonitor(cfg.audio.sample_rate, cfg.tabla)
+    tonic_detector = _create_tonic_detector(cfg)
+    swara_mapper = SwaraMapper(tuning=cfg.music.tuning)  # type: ignore[arg-type]
+
+    csv_file = None
+    csv_writer = None
+    if args.record_csv:
+        csv_path = Path(args.record_csv)
+        csv_path.parent.mkdir(parents=True, exist_ok=True)
+        csv_file = csv_path.open("w", newline="", encoding="utf-8")
+        csv_writer = csv.writer(csv_file)
+        csv_writer.writerow(
+            [
+                "elapsed_s",
+                "voiced",
+                "f0_hz",
+                "confidence",
+                "aperiodicity",
+                "sa_hz",
+                "sa_source",
+                "sa_confidence",
+                "swara",
+                "swara_name",
+                "saptak",
+                "cents_from_sa",
+                "deviation_cents",
+                "singer_rms_dbfs",
+                "singer_clipped",
+                "tabla_rms_dbfs",
+                "tabla_active",
+                "tabla_spike",
+                "dsp_time_ms",
+            ]
+        )
+
+    use_rich = not args.plain
+    rich_live_cls = None
+    if use_rich:
+        try:
+            from rich.live import Live
+        except Exception:
+            use_rich = False
+        else:
+            rich_live_cls = Live
+
+    try:
+        capture.start()
+    except Exception as exc:
+        if csv_file is not None:
+            csv_file.close()
+        print(f"ERROR: {exc}", file=sys.stderr)
+        print("Tip: Run `python main.py --list-devices` to inspect available microphones.", file=sys.stderr)
+        return 1
+
+    start_time = time.perf_counter()
+    refresh_interval = 1.0 / cfg.monitor.refresh_hz
+    plain_interval = cfg.monitor.plain_log_interval_s
+    last_display = 0.0
+
+    latest_pitch: Optional[PitchEstimate] = None
+    latest_singer_level: Optional[LevelMetrics] = None
+    latest_tabla: Optional[TablaMonitorSnapshot] = None
+    latest_tonic: TonicEstimate = tonic_detector.current
+    latest_swara: Optional[SwaraReading] = None
+
+    def _poll_once(elapsed_s: float) -> None:
+        nonlocal latest_pitch, latest_singer_level, latest_tabla, latest_tonic, latest_swara
+
+        singer_chunk, singer_ts, _ = capture.singer_buffer.read_all()
+        if singer_chunk.size > 0:
+            latest_singer_level = singer_meter.process(singer_chunk)
+            estimates = pipeline.push_samples(singer_chunk, capture_timestamp=singer_ts)
+            if estimates:
+                t_lv = latest_tabla.level if latest_tabla is not None else None
+                for est in estimates:
+                    latest_pitch = est
+                    latest_tonic = tonic_detector.update(est.f0_hz, est.confidence, est.voiced)
+                    if est.voiced and latest_tonic.sa_hz is not None:
+                        latest_swara = swara_mapper.map_frequency(est.f0_hz, latest_tonic.sa_hz)
+                    else:
+                        latest_swara = None
+                    if csv_writer is not None:
+                        csv_writer.writerow(
+                            [
+                                f"{elapsed_s:.4f}",
+                                int(est.voiced),
+                                f"{est.f0_hz:.3f}",
+                                f"{est.confidence:.4f}",
+                                f"{est.aperiodicity:.4f}",
+                                f"{latest_tonic.sa_hz:.3f}" if latest_tonic.sa_hz is not None else "",
+                                latest_tonic.source,
+                                f"{latest_tonic.confidence:.4f}",
+                                latest_swara.display_symbol if latest_swara else "",
+                                latest_swara.swara_name if latest_swara else "",
+                                latest_swara.saptak if latest_swara else "",
+                                f"{latest_swara.cents_from_sa:.2f}" if latest_swara else "",
+                                f"{latest_swara.deviation_cents:.2f}" if latest_swara else "",
+                                f"{est.rms_dbfs:.2f}",
+                                int(latest_singer_level.clipped),
+                                f"{t_lv.rms_dbfs:.2f}" if t_lv else "",
+                                int(t_lv.is_active) if t_lv else "",
+                                int(t_lv.energy_spike) if t_lv else "",
+                                f"{est.dsp_time_ms:.3f}",
+                            ]
+                        )
+
+        if not capture.singer_only:
+            tabla_chunk, _, _ = capture.tabla_buffer.read_all()
+            if tabla_chunk.size > 0:
+                latest_tabla = tabla_monitor.push_samples(tabla_chunk)
+
+    try:
+        if use_rich and rich_live_cls is not None:
+            with rich_live_cls(refresh_per_second=int(max(1, round(cfg.monitor.refresh_hz)))) as live:
+                while True:
+                    elapsed = time.perf_counter() - start_time
+                    _poll_once(elapsed)
+                    if elapsed - last_display >= refresh_interval:
+                        live.update(
+                            build_rich_renderable(
+                                elapsed,
+                                latest_pitch,
+                                latest_singer_level,
+                                latest_tabla,
+                                capture.diagnostics(),
+                                pipeline.latency_stats(),
+                                tonic=latest_tonic,
+                                swara=latest_swara,
+                            )
+                        )
+                        last_display = elapsed
+                    if args.duration is not None and elapsed >= args.duration:
+                        break
+                    time.sleep(0.004)
+        else:
+            print(
+                f"Started capture in '{capture.mode}' mode ({cfg.audio.sample_rate} Hz). "
+                "Press Ctrl+C to stop."
+            )
+            while True:
+                elapsed = time.perf_counter() - start_time
+                _poll_once(elapsed)
+                if elapsed - last_display >= plain_interval:
+                    print(
+                        format_plain_line(
+                            elapsed,
+                            latest_pitch,
+                            latest_singer_level,
+                            latest_tabla,
+                            capture.diagnostics(),
+                            pipeline.latency_stats(),
+                            tonic=latest_tonic,
+                            swara=latest_swara,
+                        ),
+                        flush=True,
+                    )
+                    last_display = elapsed
+                if args.duration is not None and elapsed >= args.duration:
+                    break
+                time.sleep(0.004)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        total_elapsed = time.perf_counter() - start_time
+        capture.stop()
+        if csv_file is not None:
+            csv_file.close()
+        _print_summary(total_elapsed, capture, pipeline, tabla_monitor, tonic_detector)
+        if args.record_csv:
+            print(f"Saved CSV log to: {args.record_csv}")
+    return 0
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if args.list_devices:
+        try:
+            devices = list_devices(input_only=False)
+        except Exception as exc:
+            print(f"ERROR listing devices: {exc}", file=sys.stderr)
+            return 1
+        print(format_device_table(devices))
+        return 0
+
+    try:
+        cfg = apply_overrides(load_config(args.config), args)
+    except Exception as exc:
+        print(f"Configuration error: {exc}", file=sys.stderr)
+        return 1
+
+    if args.benchmark:
+        return run_benchmark(cfg)
+
+    return run_live(cfg, args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

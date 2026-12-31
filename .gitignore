@@ -1,0 +1,29 @@
+# Python caches and bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Recordings & large model weights (keep folder READMEs)
+recordings/*.wav
+recordings/*.flac
+recordings/*.mp3
+recordings/*.csv
+models/*.pt
+models/*.pth
+models/*.onnx
+models/*.ckpt
+models/*.sf2

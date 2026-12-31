@@ -21,6 +21,8 @@ from typing import Optional
 
 import numpy as np
 
+from accompaniment.phrase_detector import VocalPhraseDetector
+from accompaniment.state_controller import PerformanceSnapshot, PerformanceStateController
 from audio.capture import DualAudioCapture
 from audio.devices import format_device_table, list_devices
 from audio.level_meter import LevelMeter, LevelMetrics
@@ -411,6 +413,14 @@ def run_replay(cfg: AppConfig, args: argparse.Namespace) -> int:
     print(f"Ornaments ({len(result.ornaments)}):")
     for ev in result.ornaments:
         print(f"  [{ev.start_s:5.2f}s-{ev.end_s:5.2f}s] {ev.kind.upper():<7} {ev.description}")
+    print(f"Phrases / Handoffs ({len(result.phrases)}):")
+    for ph in result.phrases:
+        nyasa = "nyasa" if ph.ended_on_nyasa else "unresolved"
+        print(
+            f"  #{ph.phrase_id} [{ph.start_s:5.2f}s-{ph.end_s:5.2f}s] "
+            f"{' '.join(ph.swara_sequence)} | {nyasa} | pause={ph.pause_kind_after} "
+            f"(conf={ph.handoff_confidence * 100:.0f}%)"
+        )
 
     if args.record_csv:
         csv_path = Path(args.record_csv)
@@ -498,6 +508,18 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
         swara_mapper=swara_mapper,
         window_seconds=cfg.trajectory.ornament_window_s,
     )
+    phrase_detector = VocalPhraseDetector(
+        breath_max_s=cfg.phrase.breath_max_s,
+        phrase_end_min_s=cfg.phrase.phrase_end_min_s,
+        handoff_resolved_s=cfg.phrase.handoff_resolved_s,
+        handoff_unresolved_s=cfg.phrase.handoff_unresolved_s,
+        min_phrase_duration_s=cfg.phrase.min_phrase_duration_s,
+        resume_confirm_s=cfg.phrase.resume_confirm_s,
+        nyasa_velocity_max_c_s=cfg.phrase.nyasa_velocity_max_c_s,
+        hop_seconds=hop_s,
+    )
+    perf_controller = PerformanceStateController(phrase_detector=phrase_detector)
+    latest_perf_snap: Optional[PerformanceSnapshot] = None
     detected_ornaments: list[OrnamentEvent] = []
     frame_idx = 0
 
@@ -592,7 +614,7 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
     latest_swara: Optional[SwaraReading] = None
 
     def _poll_once(elapsed_s: float) -> None:
-        nonlocal latest_pitch, latest_singer_level, latest_tabla, latest_tonic, latest_swara, frame_idx
+        nonlocal latest_pitch, latest_singer_level, latest_tabla, latest_tonic, latest_swara, latest_perf_snap, frame_idx
 
         singer_chunk, singer_ts, _ = capture.singer_buffer.read_all()
         if singer_chunk.size > 0:
@@ -617,6 +639,7 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
                     new_orns = recognizer.update(trajectory.points, sample_ts)
                     if new_orns:
                         detected_ornaments.extend(new_orns)
+                    latest_perf_snap, _ = perf_controller.update(pt, new_orns)
                     orn_label = new_orns[-1].kind if new_orns else ""
                     if est.voiced and latest_tonic.sa_hz is not None:
                         latest_swara = swara_mapper.map_frequency(pt.smoothed_f0_hz, latest_tonic.sa_hz)
@@ -677,6 +700,7 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
                                 ornaments=detected_ornaments,
                                 harmonium_state=harmonium_engine.state() if harmonium_engine else None,
                                 output_diag=harmonium_output.diagnostics() if harmonium_output else None,
+                                perf_state=latest_perf_snap,
                             )
                         )
                         last_display = elapsed

@@ -61,6 +61,15 @@ harmonium:
   breath_noise_level: 0.018 # Subtle bellows air noise level [0.0 .. 0.15]
   hold_unvoiced_ms: 65.0    # Hysteresis across brief glottal/consonant dropouts (ms)
 
+phrase:
+  breath_max_s: 0.50            # Short silence treated as breath (do not interrupt singer)
+  phrase_end_min_s: 0.55        # Minimum pause to label phrase ending
+  handoff_resolved_s: 0.90      # Pause to yield after clean nyasa resolution (Sa/Pa/Ma)
+  handoff_unresolved_s: 1.65    # Longer pause required if stopped mid-glide/unresolved
+  min_phrase_duration_s: 0.40   # Minimum phrase length before allowing musical handoff
+  resume_confirm_s: 0.04        # Sustained voicing required to exit handoff (filters glitches)
+  nyasa_velocity_max_c_s: 220.0 # Max trailing pitch slope to count as a settled ending
+
 tabla:
   frame_size: 512           # Samples (~11.6 ms energy window)
   clip_threshold: 0.98      # Linear amplitude threshold for clipping alert

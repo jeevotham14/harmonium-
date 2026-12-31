@@ -193,6 +193,31 @@ class HarmoniumConfig:
 
 
 @dataclass
+class PhraseConfig:
+    breath_max_s: float = 0.50
+    phrase_end_min_s: float = 0.55
+    handoff_resolved_s: float = 0.90
+    handoff_unresolved_s: float = 1.65
+    min_phrase_duration_s: float = 0.40
+    resume_confirm_s: float = 0.04
+    nyasa_velocity_max_c_s: float = 220.0
+
+    def validate(self) -> None:
+        if self.breath_max_s <= 0.05:
+            raise ValueError("phrase.breath_max_s must be > 0.05")
+        if self.phrase_end_min_s < self.breath_max_s:
+            raise ValueError("phrase.phrase_end_min_s must be >= breath_max_s")
+        if self.handoff_resolved_s < self.phrase_end_min_s:
+            raise ValueError("phrase.handoff_resolved_s must be >= phrase_end_min_s")
+        if self.handoff_unresolved_s < self.handoff_resolved_s:
+            raise ValueError("phrase.handoff_unresolved_s must be >= handoff_resolved_s")
+        if self.min_phrase_duration_s <= 0.0:
+            raise ValueError("phrase.min_phrase_duration_s must be > 0")
+        if self.resume_confirm_s < 0.0:
+            raise ValueError("phrase.resume_confirm_s must be >= 0")
+
+
+@dataclass
 class TablaConfig:
     frame_size: int = 512
     clip_threshold: float = 0.98
@@ -229,6 +254,7 @@ class AppConfig:
     music: MusicConfig = field(default_factory=MusicConfig)
     trajectory: TrajectoryConfig = field(default_factory=TrajectoryConfig)
     harmonium: HarmoniumConfig = field(default_factory=HarmoniumConfig)
+    phrase: PhraseConfig = field(default_factory=PhraseConfig)
     tabla: TablaConfig = field(default_factory=TablaConfig)
     monitor: MonitorConfig = field(default_factory=MonitorConfig)
 
@@ -238,6 +264,7 @@ class AppConfig:
         self.music.validate()
         self.trajectory.validate()
         self.harmonium.validate()
+        self.phrase.validate()
         self.tabla.validate()
         self.monitor.validate()
 
@@ -261,7 +288,7 @@ def load_config(path: Optional[Union[str, Path]] = None) -> AppConfig:
         raw = yaml.safe_load(fh) or {}
     if not isinstance(raw, dict):
         raise ValueError(f"Configuration root must be a mapping, got {type(raw).__name__}")
-    allowed_sections = {"audio", "pitch", "music", "trajectory", "harmonium", "tabla", "monitor"}
+    allowed_sections = {"audio", "pitch", "music", "trajectory", "harmonium", "phrase", "tabla", "monitor"}
     unknown_sections = set(raw.keys()) - allowed_sections
     if unknown_sections:
         raise ValueError(f"Unknown config sections: {sorted(unknown_sections)}")
@@ -271,6 +298,7 @@ def load_config(path: Optional[Union[str, Path]] = None) -> AppConfig:
         music=_merge_dataclass(MusicConfig, raw.get("music")),
         trajectory=_merge_dataclass(TrajectoryConfig, raw.get("trajectory")),
         harmonium=_merge_dataclass(HarmoniumConfig, raw.get("harmonium")),
+        phrase=_merge_dataclass(PhraseConfig, raw.get("phrase")),
         tabla=_merge_dataclass(TablaConfig, raw.get("tabla")),
         monitor=_merge_dataclass(MonitorConfig, raw.get("monitor")),
     )

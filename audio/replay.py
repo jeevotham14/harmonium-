@@ -13,6 +13,7 @@ from typing import Optional
 
 import numpy as np
 
+from accompaniment.phrase_detector import VocalPhrase, VocalPhraseDetector
 from config.settings import AppConfig
 from music.ornaments import OrnamentEvent, OrnamentRecognizer
 from music.swara import SwaraMapper
@@ -29,6 +30,7 @@ class ReplayResult:
     tonic: TonicEstimate
     points: list[TrajectoryPoint]
     ornaments: list[OrnamentEvent]
+    phrases: list[VocalPhrase]
     voiced_ratio: float
     dsp_mean_ms: float
     dsp_p95_ms: float
@@ -119,9 +121,21 @@ def analyze_vocal_file(
         window_seconds=cfg.trajectory.ornament_window_s,
         max_recent_events=256,
     )
+    phrase_det = VocalPhraseDetector(
+        breath_max_s=cfg.phrase.breath_max_s,
+        phrase_end_min_s=cfg.phrase.phrase_end_min_s,
+        handoff_resolved_s=cfg.phrase.handoff_resolved_s,
+        handoff_unresolved_s=cfg.phrase.handoff_unresolved_s,
+        min_phrase_duration_s=cfg.phrase.min_phrase_duration_s,
+        resume_confirm_s=cfg.phrase.resume_confirm_s,
+        nyasa_velocity_max_c_s=cfg.phrase.nyasa_velocity_max_c_s,
+        hop_seconds=hop_s,
+        max_phrase_history=128,
+    )
 
     all_points: list[TrajectoryPoint] = []
     all_ornaments: list[OrnamentEvent] = []
+    all_phrases: list[VocalPhrase] = []
     frame_idx = 0
     bs = cfg.audio.block_size
 
@@ -139,7 +153,11 @@ def analyze_vocal_file(
                 timestamp_s=ts,
             )
             all_points.append(pt)
-            all_ornaments.extend(recognizer.update(trajectory.points, ts))
+            new_orns = recognizer.update(trajectory.points, ts)
+            all_ornaments.extend(new_orns)
+            _, done_phrase = phrase_det.update(pt, new_orns)
+            if done_phrase is not None:
+                all_phrases.append(done_phrase)
 
     lat = pipeline.latency_stats()
     voiced_ratio = (lat.voiced_frames / lat.frames_processed) if lat.frames_processed else 0.0
@@ -150,6 +168,7 @@ def analyze_vocal_file(
         tonic=tonic_det.current,
         points=all_points,
         ornaments=all_ornaments,
+        phrases=all_phrases,
         voiced_ratio=voiced_ratio,
         dsp_mean_ms=lat.dsp_mean_ms,
         dsp_p95_ms=lat.dsp_p95_ms,

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Optional
 
+from accompaniment.phrase_detector import PhraseDetectorState
+from accompaniment.state_controller import PerformanceSnapshot
 from audio.capture import DualCaptureDiagnostics
 from audio.level_meter import LevelMetrics
 from harmonium.output import OutputDiagnostics
@@ -117,8 +119,10 @@ def build_rich_renderable(
     ornaments: Optional[list[OrnamentEvent]] = None,
     harmonium_state: Optional[HarmoniumState] = None,
     output_diag: Optional[OutputDiagnostics] = None,
+    phrase_state: Optional[PhraseDetectorState] = None,
+    perf_state: Optional[PerformanceSnapshot] = None,
 ):
-    """Build a flicker-free Rich layout table for Phases 1-4 monitoring."""
+    """Build a flicker-free Rich layout table for Phases 1-5 monitoring."""
     if Table is None or Panel is None or Text is None:
         return format_plain_line(
             elapsed_s, pitch, singer_level, tabla, diag, latency, tonic=tonic, swara=swara
@@ -259,6 +263,59 @@ def build_rich_renderable(
         t_text = Text(f"Device [{t_diag.device_index}] {t_diag.device_name} (ch {t_diag.channel}) - waiting", style="dim")
     table.add_row("Tabla Mic (Level Only)", t_text)
 
+    # Performance-state controller (Phase 5)
+    if perf_state is not None:
+        s_colors = {
+            "IDLE": "dim",
+            "SINGER_ACTIVE": "bold green",
+            "BREATH_PAUSE": "yellow",
+            "PHRASE_END": "cyan",
+            "AI_ACCOMPANYING": "bold magenta",
+            "SINGER_REENTRY": "bold yellow",
+        }
+        p_text = Text()
+        p_text.append(f"{perf_state.state:<16} ", style=s_colors.get(perf_state.state, "white"))
+        p_text.append(
+            f"| improvise={'YES' if perf_state.can_improvise else 'no '} | "
+            f"silence={perf_state.silence_duration_s:.2f}s | "
+            f"reentry_prob={perf_state.reentry_probability * 100:.0f}%"
+        )
+        if perf_state.estimated_reentry_in_s is not None:
+            p_text.append(f" (est {perf_state.estimated_reentry_in_s:.1f}s)")
+        elif perf_state.ai_start_ready_in_s is not None:
+            p_text.append(f" (AI ready in {perf_state.ai_start_ready_in_s:.2f}s)")
+        if perf_state.active_swaras:
+            seq = " ".join(perf_state.active_swaras[-12:])
+            p_text.append(f"\nPhrase: {seq}", style="dim")
+        elif perf_state.last_phrase is not None:
+            lp = perf_state.last_phrase
+            seq = " ".join(lp.swara_sequence[-12:])
+            nyasa = "nyasa" if lp.ended_on_nyasa else "unresolved"
+            p_text.append(f"\nLast #{lp.phrase_id}: {seq} ({lp.duration_s:.2f}s, {nyasa})", style="dim")
+        table.add_row("Performance State", p_text)
+    elif phrase_state is not None:
+        v_style = (
+            "bold green" if phrase_state.vocalist_state == "singing"
+            else ("yellow" if phrase_state.vocalist_state == "breathing" else "bold cyan")
+        )
+        r_style = "bold magenta" if phrase_state.harmonium_role == "handoff_ready" else "white"
+        p_text = Text()
+        p_text.append(f"{phrase_state.vocalist_state.upper():<9} ", style=v_style)
+        p_text.append(f"| Role: {phrase_state.harmonium_role:<13} ", style=r_style)
+        p_text.append(
+            f"| Pause: {phrase_state.pause_kind} ({phrase_state.silence_duration_s:.2f}s) | "
+            f"Handoff conf: {phrase_state.handoff_confidence * 100:.0f}%"
+        )
+        if phrase_state.active_swara_sequence:
+            seq = " ".join(phrase_state.active_swara_sequence[-12:])
+            p_text.append(f"\nPhrase: {seq} ({phrase_state.active_phrase_duration_s:.2f}s)", style="dim")
+        elif phrase_state.last_phrase is not None:
+            lp = phrase_state.last_phrase
+            seq = " ".join(lp.swara_sequence[-12:])
+            nyasa = "nyasa" if lp.ended_on_nyasa else "unresolved"
+            p_text.append(f"\nLast #{lp.phrase_id}: {seq} ({lp.duration_s:.2f}s, {nyasa})", style="dim")
+        table.add_row("Vocalist / Phrase", p_text)
+
     # Harmonium output status
     if harmonium_state is None or output_diag is None or not output_diag.enabled:
         h_text = Text("Off (pass --play-harmonium to enable live continuous following)", style="dim")
@@ -297,7 +354,7 @@ def build_rich_renderable(
 
     return Panel(
         table,
-        title="AI Hindustani Classical Harmonium Accompanist - Phases 1-4 Monitor",
-        subtitle="Dual capture + F0/Sa/swara + trajectory & ornaments + digital harmonium (Ctrl+C)",
+        title="AI Hindustani Classical Harmonium Accompanist - Phases 1-5 Monitor",
+        subtitle="Dual capture + F0/Sa/swara + ornaments + phrase handoff + harmonium (Ctrl+C)",
         border_style="cyan",
     )

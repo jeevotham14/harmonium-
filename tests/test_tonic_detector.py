@@ -144,3 +144,60 @@ def test_end_to_end_pitch_tonic_swara_integration() -> None:
     assert "S" in detected_swaras
     assert "P" in detected_swaras
     assert "G" in detected_swaras
+
+
+@pytest.mark.parametrize(
+    "raga_name,phrase",
+    [
+        ("malkauns_no_pa", [(1.0, 100), (6.0 / 5.0, 50), (4.0 / 3.0, 60), (8.0 / 5.0, 40), (9.0 / 5.0, 35), (1.0, 80)]),
+        ("bhairav_komal", [(1.0, 90), (16.0 / 15.0, 60), (5.0 / 4.0, 45), (4.0 / 3.0, 40), (3.0 / 2.0, 70), (8.0 / 5.0, 60), (15.0 / 8.0, 35), (1.0, 70)]),
+        ("sargam_full_octave", [(1.0, 50), (9.0 / 8.0, 40), (5.0 / 4.0, 40), (4.0 / 3.0, 40), (3.0 / 2.0, 40), (5.0 / 3.0, 40), (15.0 / 8.0, 40), (2.0, 50)]),
+    ],
+)
+@pytest.mark.parametrize("sa_true", [110.0, 146.83, 240.0, 329.63])
+def test_tonic_across_ragas_and_vocal_registers(
+    raga_name: str,
+    phrase: list[tuple[float, int]],
+    sa_true: float,
+) -> None:
+    det = TonicDetector(min_voiced_frames=20, update_interval_frames=20)
+    for ratio, count in phrase:
+        for i in range(count):
+            vib = 4.0 * math.sin(2.0 * math.pi * i / 16.0)
+            det.update(sa_true * ratio * (2.0 ** (vib / 1200.0)), confidence=0.94, voiced=True)
+
+    assert det.current.sa_hz is not None
+    err = _cents_err(det.current.sa_hz, sa_true)
+    assert err < 10.0, f"{raga_name} @ Sa={sa_true}: got {det.current.sa_hz:.2f} Hz ({err:.1f}c)"
+
+
+def test_sa_to_ga_kan_to_re_preserves_continuous_ornament() -> None:
+    """Verify Sa -> (Ga touch) -> Re keeps continuous cents and never snaps to discrete notes."""
+    sr = 44100
+    sa = 240.0
+    pipe = VocalPitchPipeline(sr, PitchConfig(frame_size=2048, hop_size=256))
+    mapper = SwaraMapper(tuning="just")
+
+    # Contour: hold Sa (0c), quick rise touching Ga (386c), settle to Re (204c)
+    knots_t = [0.0, 0.15, 0.25, 0.35, 0.55]
+    knots_c = [0.0, 0.0, 386.31, 203.91, 203.91]
+    n = int(sr * 0.55)
+    t = np.arange(n, dtype=np.float64) / float(sr)
+    cents_curve = np.interp(t, knots_t, knots_c)
+    inst_hz = sa * (2.0 ** (cents_curve / 1200.0))
+    phase = 2.0 * np.pi * np.cumsum(inst_hz) / float(sr)
+    audio = (0.40 * np.sin(phase) + 0.18 * np.sin(2.0 * phase)).astype(np.float32)
+
+    readings = []
+    for start in range(0, n, 256):
+        for est in pipe.push_samples(audio[start : start + 256]):
+            if est.voiced:
+                readings.append(mapper.map_frequency(est.f0_hz, sa))
+
+    swaras_seen = {r.swara for r in readings}
+    assert {"S", "G", "R"}.issubset(swaras_seen)
+
+    # Confirm intermediate continuous values between Sa and Ga are preserved (not quantized)
+    intermediate = [r.cents_from_sa for r in readings if 60.0 < r.cents_from_sa < 160.0]
+    assert len(intermediate) >= 2
+    assert any(abs(r.deviation_cents) > 5.0 for r in readings)

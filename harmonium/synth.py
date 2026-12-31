@@ -1,17 +1,19 @@
 """Hybrid digital harmonium synthesizer with continuous pitch & MIDI-like control.
 
-Synthesis architecture (pure NumPy/SciPy, zero external soundfont required):
-1. Band-limited brass free-reed harmonic banks (up to 18 partials, anti-aliased
-   dynamically near Nyquist) with per-register octave couplers and subtle
-   dual-reed detuning shimmer.
-2. Per-sample continuous phase accumulation (zero phase resets during meend,
-   kan swara, gamak, andolan, vibrato, or MIDI pitch-bend).
-3. Smooth per-sample ADSR envelopes (attack, decay, sustain, release) plus
-   gentle exponential parameter smoothing (no zipper noise or clicks).
-4. Stateful biquad wooden-body formant EQ (chest warmth + nasal reed presence
-   + cabinet low-pass controlled by `timbre`).
-5. Subtle bellows air-breath noise gated by active voice energy.
-6. Gentle tanh saturation for warm acoustic reed compression.
+Physical-inspired Indian harmonium model (pure NumPy/SciPy):
+1. Asymmetric free-reed harmonic synthesis (28 band-limited partials with slight
+   odd-harmonic emphasis characteristic of a rectangular brass tongue oscillating
+   in a narrow wooden slot) + authentic coupled-reed detuning shimmer (~4-7 cents).
+2. Key-onset transient articulation:
+   - Subtle brass-reed speech pitch catch (-10c -> 0c over ~16 ms)
+   - Soft wooden key-felt thump (~6 ms damped body impulse)
+   - Brief air-valve puff burst (bandpass noise through the pallet hole)
+3. 3-band wooden harmonium body formant filter (warm box cavity ~290 Hz,
+   classic nasal reed vowel ~880 Hz, brass presence edge ~2.25 kHz) + cabinet
+   low-pass (~4.2-6.2 kHz depending on `timbre`).
+4. Gentle bellows air breath and organic low-rate pressure swell.
+5. Per-sample continuous phase accumulation & exponential pitch glide for
+   artifact-free meend, kan swara, gamak, andolan, vibrato, and MIDI pitch-bend.
 """
 
 from __future__ import annotations
@@ -31,16 +33,33 @@ def midi_to_hz(midi_note: float) -> float:
     return 440.0 * (2.0 ** ((midi_note - 69.0) / 12.0))
 
 
-# Classic free-reed relative harmonic profile (warm fundamental + nasal upper partials)
-_NUM_HARMONICS = 18
-_BASE_HARMONIC_AMPS = np.array(
-    [
-        1.00, 0.72, 0.56, 0.34, 0.30, 0.19, 0.17, 0.11, 0.095,
-        0.072, 0.058, 0.045, 0.036, 0.028, 0.022, 0.017, 0.013, 0.010,
-    ],
-    dtype=np.float64,
-)
+# 28 partials modeling an asymmetric brass free-reed wave (strong nasal mids + warm upper brass)
+_NUM_HARMONICS = 28
 _HARMONIC_ORDERS = np.arange(1, _NUM_HARMONICS + 1, dtype=np.float64)
+
+
+def _build_reed_spectrum() -> np.ndarray:
+    """Asymmetric free-reed partial amplitudes (subtle odd-harmonic brass tongue character)."""
+    amps = np.empty(_NUM_HARMONICS, dtype=np.float64)
+    for k in range(1, _NUM_HARMONICS + 1):
+        # Free-reed rolloff ~ 1 / k^0.82 with slight odd-partial lift for hollow wood/brass timbre
+        odd_lift = 1.18 if (k % 2 == 1) else 0.88
+        # Slight dip around k=2 keeps the reed from sounding like a pure sawtooth/organ
+        if k == 1:
+            base = 1.00
+        elif k == 2:
+            base = 0.56
+        elif k == 3:
+            base = 0.68
+        elif k == 4:
+            base = 0.36
+        else:
+            base = (1.0 / (k ** 0.84)) * odd_lift
+        amps[k - 1] = base
+    return amps
+
+
+_BASE_HARMONIC_AMPS = _build_reed_spectrum()
 
 
 def _peaking_biquad(freq_hz: float, q: float, gain_db: float, sr: float) -> np.ndarray:
@@ -73,7 +92,7 @@ class HarmoniumState:
 
 
 class _HarmoniumVoice:
-    """Single polyphonic or continuous-pitch harmonium voice with stateful ADSR & phase."""
+    """Single polyphonic or continuous-pitch harmonium voice with reed speech transients."""
 
     def __init__(self, sample_rate: int, max_layers: int = 4) -> None:
         self.sr = float(sample_rate)
@@ -86,9 +105,10 @@ class _HarmoniumVoice:
         self.current_freq_hz = 240.0
         self.velocity = 0.0
 
-        # ADSR state
+        # ADSR & onset-transient state
         self.env = 0.0
         self.env_stage = "idle"  # idle, attack, decay, sustain, release
+        self.age_samples = 0
 
         # Persistent oscillator phases per reed layer (rad)
         self.phases = np.zeros(max_layers, dtype=np.float64)
@@ -112,6 +132,8 @@ class _HarmoniumVoice:
             self.current_freq_hz = self.target_freq_hz
         if self.env_stage in ("idle", "release"):
             self.env_stage = "attack"
+            if was_idle:
+                self.age_samples = 0
 
     def set_pitch(self, freq_hz: float, velocity: Optional[float] = None) -> None:
         self.target_freq_hz = max(30.0, min(freq_hz, self.sr * 0.40))
@@ -128,27 +150,26 @@ class _HarmoniumVoice:
         self.gate = False
         self.env = 0.0
         self.env_stage = "idle"
+        self.age_samples = 0
         self.midi_note = None
 
 
 class HarmoniumEngine:
-    """Real-time hybrid harmonium synthesizer (continuous pitch + MIDI polyphony).
-
-    Thread-safe for single control thread + single audio output callback thread.
-    """
+    """Real-time hybrid harmonium synthesizer (continuous pitch + MIDI polyphony)."""
 
     def __init__(
         self,
         sample_rate: int = 44100,
         register: str = "coupled_bm",
-        volume: float = 0.55,
-        timbre: float = 0.55,
-        attack_ms: float = 28.0,
-        decay_ms: float = 65.0,
-        sustain_level: float = 0.88,
-        release_ms: float = 130.0,
+        volume: float = 0.60,
+        timbre: float = 0.60,
+        attack_ms: float = 18.0,
+        decay_ms: float = 55.0,
+        sustain_level: float = 0.90,
+        release_ms: float = 105.0,
         pitch_glide_ms: float = 10.0,
-        breath_noise_level: float = 0.015,
+        breath_noise_level: float = 0.018,
+        key_click_level: float = 0.065,
         max_polyphony: int = 8,
         seed: int = 101,
     ) -> None:
@@ -166,15 +187,15 @@ class HarmoniumEngine:
         self._bellows = 1.0
         self._last_peak = 0.0
 
-        # ADSR & glide parameters
+        # ADSR & articulation
         self.attack_ms = float(max(2.0, attack_ms))
         self.decay_ms = float(max(5.0, decay_ms))
         self.sustain_level = float(np.clip(sustain_level, 0.1, 1.0))
         self.release_ms = float(max(8.0, release_ms))
         self.pitch_glide_ms = float(max(1.0, pitch_glide_ms))
         self.breath_noise_level = float(np.clip(breath_noise_level, 0.0, 0.15))
+        self.key_click_level = float(np.clip(key_click_level, 0.0, 0.4))
 
-        # Dedicated continuous monophonic voice (for live vocal following) + polyphonic MIDI pool
         self._cont_voice = _HarmoniumVoice(sample_rate, max_layers=4)
         self._midi_voices = [_HarmoniumVoice(sample_rate, max_layers=4) for _ in range(max_polyphony)]
         self._rng = np.random.default_rng(seed)
@@ -182,20 +203,28 @@ class HarmoniumEngine:
         # Stateful wooden-body formant EQ & bellows-air bandpass
         self._body_sos = self._build_body_sos(self._timbre)
         self._body_zi = np.zeros((self._body_sos.shape[0], 2), dtype=np.float64)
-        self._air_sos = butter(2, [320.0 / (0.5 * self._sr), 1800.0 / (0.5 * self._sr)], btype="band", output="sos")
+        self._air_sos = butter(
+            2,
+            [420.0 / (0.5 * self._sr), 2400.0 / (0.5 * self._sr)],
+            btype="band",
+            output="sos",
+        )
         self._air_zi = np.zeros((self._air_sos.shape[0], 2), dtype=np.float64)
         self._slow_lfo_phase = 0.0
+        self._bellows_phase = 0.0
 
     def _build_body_sos(self, timbre: float) -> np.ndarray:
-        """Build 3-stage harmonium soundboard formant filter matching `timbre` [0..1]."""
-        # Chest warmth (wooden chamber around 340 Hz)
-        chest = _peaking_biquad(340.0, q=1.1, gain_db=3.5 - 1.5 * timbre, sr=self._sr)
-        # Nasal free-reed presence (stronger as timbre rises)
-        reed = _peaking_biquad(1150.0 + 350.0 * timbre, q=1.5, gain_db=-1.0 + 5.5 * timbre, sr=self._sr)
-        # Cabinet low-pass to remove digital edge while preserving warm reedy bite
-        lp_cutoff = 2400.0 + 2800.0 * timbre
-        lp = butter(2, min(lp_cutoff, self._sr * 0.42) / (0.5 * self._sr), btype="low", output="sos")
-        return np.vstack([chest, reed, lp])
+        """Build 3-band wooden harmonium formant filter + box low-pass."""
+        # 1. Warm teak soundboard cavity resonance (~290 Hz)
+        cavity = _peaking_biquad(290.0, q=1.4, gain_db=3.5 - 1.0 * timbre, sr=self._sr)
+        # 2. Iconic nasal Indian harmonium reed vowel (~860-960 Hz)
+        nasal = _peaking_biquad(860.0 + 120.0 * timbre, q=2.1, gain_db=2.5 + 4.0 * timbre, sr=self._sr)
+        # 3. Brass reed edge / Calcutta projection (~2.1-2.5 kHz)
+        edge = _peaking_biquad(2050.0 + 450.0 * timbre, q=1.9, gain_db=0.5 + 4.5 * timbre, sr=self._sr)
+        # 4. Cabinet low-pass (removes digital hiss while keeping authentic brass buzz)
+        lp_cutoff = 3400.0 + 2800.0 * timbre
+        lp = butter(2, min(lp_cutoff, self._sr * 0.43) / (0.5 * self._sr), btype="low", output="sos")
+        return np.vstack([cavity, nasal, edge, lp])
 
     # ---- Real-time safe parameter controls ----
 
@@ -209,7 +238,6 @@ class HarmoniumEngine:
             if abs(t - self._timbre) > 1e-3:
                 self._timbre = t
                 new_sos = self._build_body_sos(t)
-                # Preserve filter state shape smoothly (same section count = 4)
                 if new_sos.shape == self._body_sos.shape:
                     self._body_sos = new_sos
                 else:
@@ -258,12 +286,10 @@ class HarmoniumEngine:
     def note_on(self, midi_note: int, velocity: float = 0.85) -> None:
         freq_hz = midi_to_hz(float(midi_note))
         with self._lock:
-            # Reuse existing voice playing same note if available
             chosen = next((v for v in self._midi_voices if v.midi_note == midi_note), None)
             if chosen is None:
                 chosen = next((v for v in self._midi_voices if not v.active), None)
             if chosen is None:
-                # Steal quietest voice
                 chosen = min(self._midi_voices, key=lambda v: v.env)
             chosen.note_on(midi_note=midi_note, freq_hz=freq_hz, velocity=velocity, snap_pitch=True)
 
@@ -307,6 +333,7 @@ class HarmoniumEngine:
     def _compute_env_block(self, voice: _HarmoniumVoice, n: int) -> np.ndarray:
         """Advance ADSR smoothly sample-by-sample for click-free transitions."""
         env = np.empty(n, dtype=np.float64)
+        # Slightly curved attack mimics reed inertia opening under bellows pressure
         atk_step = 1.0 / max(1.0, (self.attack_ms * 0.001) * self._sr)
         dec_step = (1.0 - self.sustain_level) / max(1.0, (self.decay_ms * 0.001) * self._sr)
         rel_coeff = math.exp(-1.0 / max(1.0, (self.release_ms * 0.001) * self._sr * 0.35))
@@ -353,29 +380,33 @@ class HarmoniumEngine:
         bend_mult: float,
         lfo_cents: np.ndarray,
     ) -> np.ndarray:
+        age0 = voice.age_samples
         env = self._compute_env_block(voice, n)
+        voice.age_samples = age0 + n
         if not np.any(env > 0.0):
             return np.zeros(n, dtype=np.float64)
 
-        # Smooth exponential per-sample pitch glide (eliminates zipper/stepping artifacts)
+        # Smooth exponential per-sample pitch glide
         target = voice.target_freq_hz * bend_mult
         start_f = voice.current_freq_hz
+        idx = np.arange(1, n + 1, dtype=np.float64)
         if abs(target - start_f) < 1e-3:
             freq_curve = np.full(n, target, dtype=np.float64)
             voice.current_freq_hz = target
         else:
             glide_tau_s = self.pitch_glide_ms * 0.001
-            idx = np.arange(1, n + 1, dtype=np.float64)
             coeff = np.exp(-idx / max(1.0, glide_tau_s * self._sr))
             freq_curve = target + (start_f - target) * coeff
             voice.current_freq_hz = float(freq_curve[-1])
 
-        # Apply subtle organic bellows pitch drift
-        freq_curve = freq_curve * (2.0 ** (lfo_cents / 1200.0))
+        # Brass-reed onset pitch catch: starts ~10 cents flat and snaps into tune in ~16 ms
+        t_age_s = (age0 + np.arange(n, dtype=np.float64)) / self._sr
+        speech_cents = -10.0 * np.exp(-t_age_s / 0.011) if age0 < int(0.08 * self._sr) else 0.0
+        freq_curve = freq_curve * (2.0 ** ((lfo_cents + speech_cents) / 1200.0))
 
-        # Harmonic spectral tilt shaped by `timbre` (0=warm mellow, 1=bright nasal brass)
-        exponent = 1.0 - timbre * 0.85  # higher timbre boosts upper partials
-        base_tilt = _HARMONIC_ORDERS ** (-0.55 * exponent)
+        # Brighter tilt than an organ; `timbre` opens the brassy upper partials cleanly
+        tilt_exp = 0.72 - timbre * 0.62
+        base_tilt = _HARMONIC_ORDERS ** (-0.42 * tilt_exp)
 
         voice_out = np.zeros(n, dtype=np.float64)
         nyq_limit = 0.44 * self._sr
@@ -384,26 +415,35 @@ class HarmoniumEngine:
         for l_idx, layer in enumerate(reg.layers):
             layer_freq = freq_curve * (2.0 ** (layer.octave_shift + layer.detune_cents / 1200.0))
             dphi = (2.0 * math.pi / self._sr) * layer_freq
-            # Continuous phase accumulation across block boundaries (zero clicks!)
             phase_vec = voice.phases[l_idx] + np.cumsum(dphi)
             voice.phases[l_idx] = float(phase_vec[-1] % (2.0 * math.pi))
 
             max_f = float(np.max(layer_freq))
-            # Dynamic anti-aliasing mask per harmonic
             fade = np.clip((nyq_limit - (_HARMONIC_ORDERS * max_f)) / (0.08 * self._sr), 0.0, 1.0)
-            amps = _BASE_HARMONIC_AMPS * base_tilt * (layer.brightness ** (0.35 * (_HARMONIC_ORDERS - 1.0))) * fade
-            if not np.any(amps > 1e-4):
+            amps = (
+                _BASE_HARMONIC_AMPS
+                * base_tilt
+                * (layer.brightness ** (0.35 * (_HARMONIC_ORDERS - 1.0)))
+                * fade
+            )
+            active_idx = np.flatnonzero(amps > 1e-4)
+            if active_idx.size == 0:
                 continue
 
-            # Vectorized harmonic sum (active partials only)
-            active_idx = np.flatnonzero(amps > 1e-4)
             sig = np.zeros(n, dtype=np.float64)
             for k in active_idx:
                 sig += amps[k] * np.sin((k + 1) * phase_vec)
             voice_out += (layer.gain / layer_norm) * sig
 
-        # Normalize harmonic crest factor and apply velocity + ADSR envelope
-        return (voice_out * 0.34) * (voice.velocity * env)
+        # Soft felt-padded wooden key thump + air puff on fresh key strike (first ~30 ms)
+        onset_sig = np.zeros(n, dtype=np.float64)
+        if self.key_click_level > 0.0 and age0 < int(0.035 * self._sr):
+            soft_in = 1.0 - np.exp(-t_age_s / 0.0012)
+            thump = soft_in * np.exp(-t_age_s / 0.005) * np.sin(2.0 * math.pi * 165.0 * t_age_s)
+            puff = soft_in * np.exp(-t_age_s / 0.009) * self._rng.standard_normal(n) * 0.25
+            onset_sig = (thump + puff) * (self.key_click_level * voice.velocity)
+
+        return ((voice_out * 0.34) * env * voice.velocity) + onset_sig
 
     def render(self, num_frames: int) -> np.ndarray:
         """Render `num_frames` mono float32 harmonium audio samples."""
@@ -419,21 +459,24 @@ class HarmoniumEngine:
             voices = [self._cont_voice] + self._midi_voices
             active_voices = [v for v in voices if v.active]
 
-            # Subtle organic bellows pitch drift (~0.18 Hz, ±0.45 cents)
+            # Subtle organic pitch drift + gentle bellows breathing amplitude swell
             t_idx = np.arange(num_frames, dtype=np.float64)
-            lfo_dphi = 2.0 * math.pi * 0.18 / self._sr
+            lfo_dphi = 2.0 * math.pi * 0.22 / self._sr
             lfo_phase = self._slow_lfo_phase + t_idx * lfo_dphi
             self._slow_lfo_phase = float((self._slow_lfo_phase + num_frames * lfo_dphi) % (2.0 * math.pi))
-            lfo_cents = 0.45 * np.sin(lfo_phase)
+            lfo_cents = 0.65 * np.sin(lfo_phase)
+
+            bel_dphi = 2.0 * math.pi * 0.65 / self._sr
+            bel_phase = self._bellows_phase + t_idx * bel_dphi
+            self._bellows_phase = float((self._bellows_phase + num_frames * bel_dphi) % (2.0 * math.pi))
+            bellows_env = bellows * (1.0 + 0.045 * np.sin(bel_phase))
 
             mix = np.zeros(num_frames, dtype=np.float64)
             total_env = 0.0
             for v in active_voices:
-                v_sig = self._render_voice(v, num_frames, reg, timbre, bend_mult, lfo_cents)
-                mix += v_sig
+                mix += self._render_voice(v, num_frames, reg, timbre, bend_mult, lfo_cents)
                 total_env = max(total_env, v.env * v.velocity)
 
-            # Soft polyphonic scaling so chords don't clip
             if len(active_voices) > 1:
                 mix *= 1.0 / math.sqrt(min(len(active_voices), 4) * 0.65)
 
@@ -443,15 +486,16 @@ class HarmoniumEngine:
                 breath, self._air_zi = sosfilt(self._air_sos, raw_noise, zi=self._air_zi)
                 mix += breath * (self.breath_noise_level * total_env * bellows)
 
-            # Stateful wooden-body formant EQ
-            body_out, self._body_zi = sosfilt(self._body_sos, mix, zi=self._body_zi)
+            # Stateful 3-band wooden-body formant EQ
+            body_out, self._body_zi = sosfilt(self._body_sos, mix * bellows_env, zi=self._body_zi)
 
             # Smooth volume ramp across block (no zipper noise)
             vol_curve = np.linspace(self._smoothed_volume, target_vol, num_frames, dtype=np.float64)
             self._smoothed_volume = target_vol
 
-            # Gentle brass-reed soft saturation
-            shaped = np.tanh(body_out * bellows * 1.15) * vol_curve
+            # Warm brass-reed asymmetric saturation (even harmonic warmth like real reeds!)
+            driven = body_out * 1.45
+            shaped = (np.tanh(driven + 0.08 * (driven ** 2)) - np.tanh(0.08 * 0.0)) * vol_curve
             out = np.clip(shaped, -0.98, 0.98).astype(np.float32)
             self._last_peak = float(np.max(np.abs(out))) if out.size else 0.0
             return out

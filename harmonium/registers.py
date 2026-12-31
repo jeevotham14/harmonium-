@@ -1,4 +1,4 @@
-"""Harmonium reed register and coupler definitions."""
+"""Harmonium reed register and coupler definitions (modeled after Calcutta/Bina harmoniums)."""
 
 from __future__ import annotations
 
@@ -11,8 +11,8 @@ class ReedLayer:
 
     octave_shift: int       # -1 = Mandra (Bass), 0 = Madhya (Male), +1 = Taar (Female)
     gain: float             # Relative level of this reed rank
-    detune_cents: float     # Subtle tuning offset for natural coupled-reed shimmer
-    brightness: float       # Relative upper-harmonic tilt (0.5=darker, 1.2=brighter)
+    detune_cents: float     # Authentic coupled-reed tuning offset (beating shimmer)
+    brightness: float       # Relative upper-harmonic tilt (0.6=darker, 1.3=brighter)
 
 
 @dataclass(frozen=True)
@@ -25,54 +25,54 @@ class HarmoniumRegister:
 REGISTERS: dict[str, HarmoniumRegister] = {
     "bass": HarmoniumRegister(
         name="bass",
-        description="Mandra/Kharaj reed (-1 octave, warm deep foundation)",
+        description="Mandra/Kharaj reed (-1 octave, deep warm foundation)",
         layers=(
-            ReedLayer(octave_shift=-1, gain=0.88, detune_cents=-1.2, brightness=0.85),
-            ReedLayer(octave_shift=-1, gain=0.32, detune_cents=1.6, brightness=0.70),
+            ReedLayer(octave_shift=-1, gain=0.88, detune_cents=-2.8, brightness=0.92),
+            ReedLayer(octave_shift=-1, gain=0.45, detune_cents=3.2, brightness=0.82),
         ),
     ),
     "male": HarmoniumRegister(
         name="male",
         description="Madhya unison reed (classic vocal accompaniment)",
         layers=(
-            ReedLayer(octave_shift=0, gain=0.85, detune_cents=-1.0, brightness=1.0),
-            ReedLayer(octave_shift=0, gain=0.36, detune_cents=1.8, brightness=0.88),
+            ReedLayer(octave_shift=0, gain=0.85, detune_cents=-2.5, brightness=1.06),
+            ReedLayer(octave_shift=0, gain=0.52, detune_cents=3.6, brightness=0.96),
         ),
     ),
     "female": HarmoniumRegister(
         name="female",
-        description="Taar reed (+1 octave, bright upper voice)",
+        description="Taar reed (+1 octave, bright piercing upper reed)",
         layers=(
-            ReedLayer(octave_shift=1, gain=0.75, detune_cents=-1.1, brightness=1.08),
-            ReedLayer(octave_shift=1, gain=0.30, detune_cents=1.9, brightness=0.92),
+            ReedLayer(octave_shift=1, gain=0.78, detune_cents=-2.2, brightness=1.12),
+            ReedLayer(octave_shift=1, gain=0.44, detune_cents=3.8, brightness=1.02),
         ),
     ),
     "coupled_bm": HarmoniumRegister(
         name="coupled_bm",
-        description="Bass + Male coupler (-1 & 0 octaves, rich traditional sathi tone)",
+        description="Bass + Male coupler (-1 & 0 octaves, traditional sathi tone)",
         layers=(
-            ReedLayer(octave_shift=-1, gain=0.52, detune_cents=-1.4, brightness=0.82),
-            ReedLayer(octave_shift=0, gain=0.72, detune_cents=0.0, brightness=1.0),
-            ReedLayer(octave_shift=0, gain=0.28, detune_cents=2.1, brightness=0.85),
+            ReedLayer(octave_shift=-1, gain=0.62, detune_cents=-3.0, brightness=0.90),
+            ReedLayer(octave_shift=0, gain=0.78, detune_cents=-1.2, brightness=1.08),
+            ReedLayer(octave_shift=0, gain=0.48, detune_cents=4.2, brightness=0.98),
         ),
     ),
     "coupled_mf": HarmoniumRegister(
         name="coupled_mf",
-        description="Male + Female coupler (0 & +1 octaves, bright concert blend)",
+        description="Male + Female coupler (0 & +1 octaves, concert shimmer)",
         layers=(
-            ReedLayer(octave_shift=0, gain=0.72, detune_cents=-1.2, brightness=0.98),
-            ReedLayer(octave_shift=1, gain=0.42, detune_cents=1.4, brightness=1.05),
-            ReedLayer(octave_shift=0, gain=0.24, detune_cents=2.0, brightness=0.86),
+            ReedLayer(octave_shift=0, gain=0.76, detune_cents=-2.6, brightness=1.06),
+            ReedLayer(octave_shift=0, gain=0.44, detune_cents=3.8, brightness=0.95),
+            ReedLayer(octave_shift=1, gain=0.48, detune_cents=1.8, brightness=1.12),
         ),
     ),
     "coupled_all": HarmoniumRegister(
         name="coupled_all",
         description="Full 3-reed coupler (Bass + Male + Female)",
         layers=(
-            ReedLayer(octave_shift=-1, gain=0.42, detune_cents=-1.5, brightness=0.80),
-            ReedLayer(octave_shift=0, gain=0.62, detune_cents=0.0, brightness=1.0),
-            ReedLayer(octave_shift=0, gain=0.24, detune_cents=2.2, brightness=0.85),
-            ReedLayer(octave_shift=1, gain=0.30, detune_cents=1.3, brightness=1.05),
+            ReedLayer(octave_shift=-1, gain=0.52, detune_cents=-3.2, brightness=0.88),
+            ReedLayer(octave_shift=0, gain=0.70, detune_cents=-1.4, brightness=1.08),
+            ReedLayer(octave_shift=0, gain=0.42, detune_cents=4.4, brightness=0.96),
+            ReedLayer(octave_shift=1, gain=0.36, detune_cents=2.0, brightness=1.10),
         ),
     ),
 }

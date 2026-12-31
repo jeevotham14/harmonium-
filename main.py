@@ -363,7 +363,20 @@ def _create_tonic_detector(cfg: AppConfig) -> TonicDetector:
     )
 
 
-def _create_harmonium_engine(cfg: AppConfig) -> HarmoniumEngine:
+def _create_harmonium_engine(cfg: AppConfig):
+    # Prefer real multi-sampled harmonium WAVs when configured or present locally
+    sample_dir = cfg.harmonium.sample_dir
+    default_samples = Path(__file__).with_name("models") / "harmonium_samples"
+    if sample_dir is None and default_samples.is_dir() and any(default_samples.glob("*.wav")):
+        sample_dir = str(default_samples)
+    if sample_dir is not None:
+        from harmonium.sampler import SampledHarmonium
+
+        return SampledHarmonium(
+            sample_dir=sample_dir,
+            sample_rate=cfg.audio.sample_rate,
+            volume=cfg.harmonium.volume,
+        )
     h = cfg.harmonium
     return HarmoniumEngine(
         sample_rate=cfg.audio.sample_rate,
@@ -755,7 +768,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         return run_benchmark(cfg)
 
     if args.render_harmonium_demo:
-        sa_hz = cfg.music.tonic_hz if cfg.music.tonic_hz is not None else 240.0
+        default_samples = Path(__file__).with_name("models") / "harmonium_samples"
+        sdir = cfg.harmonium.sample_dir
+        if sdir is None and default_samples.is_dir() and any(default_samples.glob("*.wav")):
+            sdir = str(default_samples)
+        # Default to C#3 (138.67 Hz) when playing native real samples (E1..E4 range!)
+        sa_hz = cfg.music.tonic_hz if cfg.music.tonic_hz is not None else (138.67 if sdir else 240.0)
         out = render_demo_wav(
             args.render_harmonium_demo,
             sa_hz=sa_hz,
@@ -764,11 +782,12 @@ def main(argv: Optional[list[str]] = None) -> int:
             volume=cfg.harmonium.volume,
             timbre=cfg.harmonium.timbre,
             block_size=cfg.audio.block_size,
+            sample_dir=sdir,
         )
+        src_desc = f"REAL SAMPLES ({sdir})" if sdir else f"synth register={cfg.harmonium.register}"
         print(
             f"Rendered harmonium demo WAV: {out} "
-            f"(Sa={sa_hz:.2f} Hz, register={cfg.harmonium.register}, "
-            f"timbre={cfg.harmonium.timbre:.2f}, volume={cfg.harmonium.volume:.2f})"
+            f"(Sa={sa_hz:.2f} Hz, source={src_desc}, volume={cfg.harmonium.volume:.2f})"
         )
         return 0
 

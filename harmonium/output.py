@@ -201,18 +201,28 @@ def render_demo_wav(
     volume: float = 0.72,
     timbre: float = 0.62,
     block_size: int = 256,
+    sample_dir: Optional[str | Path] = None,
 ) -> Path:
-    """Render an authentic-style Raag Yaman harmonium demo WAV + continuous bend showcase."""
+    """Render an authentic Raag Yaman harmonium demo WAV (+ discrete kan tap).
+
+    If `sample_dir` is provided (or contains real harmonium note WAVs), uses
+    `SampledHarmonium` to play the real recorded acoustic harmonium reeds.
+    """
     import soundfile as sf
 
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    engine = HarmoniumEngine(
-        sample_rate=sample_rate,
-        register=register,
-        volume=volume,
-        timbre=timbre,
-    )
+    if sample_dir is not None and Path(sample_dir).is_dir():
+        from .sampler import SampledHarmonium
+
+        engine = SampledHarmonium(sample_dir=sample_dir, sample_rate=sample_rate, volume=volume)
+    else:
+        engine = HarmoniumEngine(
+            sample_rate=sample_rate,
+            register=register,
+            volume=volume,
+            timbre=timbre,
+        )
 
     # Authentic Raag Yaman phrase in **Just Intonation** (NOT 12-TET!) with natural
     # phrase dynamics (crescendo toward Pa, gentle taper resolving to Sa), organic

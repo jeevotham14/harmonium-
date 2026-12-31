@@ -44,22 +44,17 @@ _HARMONIC_ORDERS = np.arange(1, _NUM_HARMONICS + 1, dtype=np.float64)
 
 
 def _build_reed_spectrum() -> np.ndarray:
-    """Asymmetric brass free-reed partial amplitudes (warm core + nasal odd-harmonic edge)."""
-    amps = np.empty(_NUM_HARMONICS, dtype=np.float64)
-    for k in range(1, _NUM_HARMONICS + 1):
-        odd_lift = 1.16 if (k % 2 == 1) else 0.86
-        if k == 1:
-            base = 1.00
-        elif k == 2:
-            base = 0.54
-        elif k == 3:
-            base = 0.64
-        elif k == 4:
-            base = 0.34
-        else:
-            base = (1.0 / (k ** 0.88)) * odd_lift
-        amps[k - 1] = base
-    return amps
+    """Measured-inspired brass free-reed partial amplitudes (calibrated to real harmonium reference).
+
+    Matches the strong H2..H6 body observed in `models/harmonium_samples/notes_catalog.json`
+    (C3/G3/C4/E4 reference recordings), rolling off smoothly above ~2 kHz.
+    """
+    profile = [
+        1.00, 0.90, 0.78, 0.72, 0.56, 0.62, 0.28, 0.42, 0.24, 0.26,
+        0.14, 0.19, 0.10, 0.08, 0.06, 0.05, 0.04, 0.032, 0.025, 0.020,
+        0.016, 0.013, 0.010, 0.008, 0.006, 0.005, 0.004, 0.003,
+    ]
+    return np.array(profile, dtype=np.float64)
 
 
 _BASE_HARMONIC_AMPS = _build_reed_spectrum()
@@ -249,11 +244,12 @@ class HarmoniumEngine:
         self._bellows_phase2 = 0.7
 
     def _build_body_sos(self, timbre: float) -> np.ndarray:
-        """3-band wooden harmonium soundboard formant filter + cabinet rolloff."""
-        cavity = _peaking_biquad(285.0, q=1.35, gain_db=3.8 - 1.0 * timbre, sr=self._sr)
-        nasal = _peaking_biquad(850.0 + 130.0 * timbre, q=2.0, gain_db=2.2 + 3.8 * timbre, sr=self._sr)
-        edge = _peaking_biquad(2000.0 + 480.0 * timbre, q=1.8, gain_db=0.4 + 4.2 * timbre, sr=self._sr)
-        lp_cutoff = 3200.0 + 2600.0 * timbre
+        """3-band wooden harmonium formant filter calibrated to real harmonium reference (~1.0-1.3 kHz centroid)."""
+        cavity = _peaking_biquad(280.0, q=1.2, gain_db=3.2 - 0.8 * timbre, sr=self._sr)
+        nasal = _peaking_biquad(820.0 + 140.0 * timbre, q=1.7, gain_db=2.0 + 2.8 * timbre, sr=self._sr)
+        edge = _peaking_biquad(1550.0 + 350.0 * timbre, q=1.6, gain_db=0.5 + 2.5 * timbre, sr=self._sr)
+        # Real harmonium rolloff_85 measured at ~1800-2200 Hz -> gentle cabinet LP keeps warmth without fizz
+        lp_cutoff = 1950.0 + 1350.0 * timbre
         lp = butter(2, min(lp_cutoff, self._sr * 0.43) / (0.5 * self._sr), btype="low", output="sos")
         return np.vstack([cavity, nasal, edge, lp])
 

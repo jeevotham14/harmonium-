@@ -17,7 +17,9 @@ env/
 .DS_Store
 Thumbs.db
 
-# Recordings & large model weights (keep folder READMEs)
+# Recordings, source videos & large model weights (keep folder READMEs and notes_catalog.json)
+*.mp4
+*.mov
 recordings/*.wav
 recordings/*.flac
 recordings/*.mp3
@@ -27,3 +29,4 @@ models/*.pth
 models/*.onnx
 models/*.ckpt
 models/*.sf2
+models/harmonium_samples/*.wav

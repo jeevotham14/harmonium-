@@ -13,6 +13,7 @@ Features:
 
 from __future__ import annotations
 
+import json
 import math
 import threading
 from dataclasses import dataclass
@@ -127,6 +128,20 @@ class SampledHarmonium:
     def _load_folder(self, folder: Path) -> list[KeySample]:
         import soundfile as sf
 
+        # Load exact measured base frequencies from notes_catalog.json if present
+        exact_hz_by_file: dict[str, float] = {}
+        cat_path = folder / "notes_catalog.json"
+        if cat_path.exists():
+            try:
+                cat_data = json.loads(cat_path.read_text(encoding="utf-8"))
+                for entry in cat_data.get("notes", []):
+                    fname = entry.get("wav_file")
+                    fhz = entry.get("frequency_hz")
+                    if fname and fhz:
+                        exact_hz_by_file[str(fname)] = float(fhz)
+            except Exception:
+                pass
+
         loaded: list[KeySample] = []
         for wav in sorted(folder.glob("*.wav")):
             midi = _stem_to_midi(wav.stem)
@@ -146,10 +161,11 @@ class SampledHarmonium:
             loop_end = max(loop_start + 128, int(0.84 * mono.size))
             loop_end = min(loop_end, mono.size - 3)
             crossfade = min(1024, (loop_end - loop_start) // 4)
+            base_hz = exact_hz_by_file.get(wav.name, 440.0 * (2.0 ** ((midi - 69.0) / 12.0)))
             loaded.append(
                 KeySample(
                     midi_note=midi,
-                    base_hz=440.0 * (2.0 ** ((midi - 69.0) / 12.0)),
+                    base_hz=base_hz,
                     data=mono,
                     loop_start=loop_start,
                     loop_end=loop_end,
@@ -224,6 +240,32 @@ class SampledHarmonium:
             self._cont_voice.gate = False
             for v in self._voices:
                 v.gate = False
+
+    def set_bellows(self, pressure: float) -> None:
+        pass
+
+    def set_timbre(self, timbre: float) -> None:
+        pass
+
+    def set_pitch_bend(self, semitones: float) -> None:
+        pass
+
+    def state(self):
+        from .synth import HarmoniumState
+
+        with self._lock:
+            active_midi = sum(1 for v in self._voices if v.active)
+            active_cont = 1 if self._cont_voice.active else 0
+            return HarmoniumState(
+                active_voices=active_midi + active_cont,
+                continuous_gate=self._cont_voice.gate,
+                current_freq_hz=self._cont_voice.current_hz if self._cont_voice.active else 0.0,
+                register=f"sampled:{self._active_bank}",
+                volume=self._volume,
+                timbre=1.0,
+                pitch_bend_semitones=0.0,
+                peak_level=0.0,
+            )
 
     def _render_voice(self, v: _SampleVoice, num_frames: int) -> np.ndarray:
         if not v.active or v.sample is None:

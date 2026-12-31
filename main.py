@@ -44,6 +44,9 @@ from pitch.yin_detector import YinPitchDetector
 from raga.improviser import ImprovisedPhrase, RagaImproviser
 from raga.player import render_raga_demo_wav
 from raga.raga_definition import RAGAS
+from rhythm.stroke_detector import TablaStrokeDetector
+from rhythm.taal import TAALS
+from rhythm.taal_tracker import TaalTracker
 from rhythm.tabla_monitor import TablaInputMonitor, TablaMonitorSnapshot
 
 
@@ -206,6 +209,19 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Generate 4 rule-validated raga-aware harmonium responses and render to WAV.",
     )
+    parser.add_argument(
+        "--taal",
+        type=str,
+        choices=tuple(sorted(TAALS.keys())),
+        default=None,
+        help="Taal for live tabla tracking (default: teentaal).",
+    )
+    parser.add_argument(
+        "--tabla-wav",
+        type=str,
+        default=None,
+        help="Offline replay mode: analyze a tabla recording (.wav/.flac/.mp3) for tempo, strokes, and Sam.",
+    )
     return parser
 
 
@@ -250,6 +266,8 @@ def apply_overrides(cfg: AppConfig, args: argparse.Namespace) -> AppConfig:
         cfg.harmonium.output_device = _parse_device_arg(args.harmonium_output_device)
     if args.raga is not None:
         cfg.raga.name = args.raga
+    if args.taal is not None:
+        cfg.taal.name = args.taal
     cfg.validate()
     return cfg
 
@@ -504,11 +522,69 @@ def run_replay(cfg: AppConfig, args: argparse.Namespace) -> int:
     return 0
 
 
+def run_tabla_replay(cfg: AppConfig, args: argparse.Namespace) -> int:
+    from audio.replay import load_mono_audio
+
+    sr = cfg.audio.sample_rate
+    samples, _ = load_mono_audio(args.tabla_wav, target_sr=sr)
+    stroke_det = TablaStrokeDetector(
+        sample_rate=sr,
+        onset_multiplier=cfg.taal.onset_multiplier,
+        bass_ratio_threshold=cfg.taal.bass_ratio_threshold,
+    )
+    tracker = TaalTracker(
+        taal=cfg.taal.name,
+        min_bpm=cfg.taal.min_bpm,
+        max_bpm=cfg.taal.max_bpm,
+        initial_bpm=cfg.taal.initial_bpm,
+    )
+    bs = cfg.audio.block_size
+    strokes = []
+    for start in range(0, samples.shape[0], bs):
+        new_strokes = stroke_det.push_samples(samples[start : start + bs])
+        for st in new_strokes:
+            strokes.append(st)
+            tracker.on_stroke(st)
+    for st in stroke_det.flush():
+        strokes.append(st)
+        tracker.on_stroke(st)
+
+    state = tracker.advance(samples.shape[0] / float(sr))
+    print(f"Analyzed tabla file: {args.tabla_wav}")
+    print(f"Duration:            {samples.shape[0] / float(sr):.2f} s @ {sr} Hz")
+    print(f"Detected strokes:    {len(strokes)}")
+    if state.estimated_bpm is not None:
+        print(
+            f"Taal / Tempo:        {state.taal_name} | {state.estimated_bpm:.1f} BPM "
+            f"(conf={state.tempo_confidence * 100:.0f}%)"
+        )
+        print(
+            f"End position:        Matra {state.current_matra}/{state.num_matras} "
+            f"[{state.marker or 'beat'}] ({state.expected_bol}) | "
+            f"Sam conf={state.sam_confidence * 100:.0f}% | cycles={state.cycle_count}"
+        )
+        print(f"Grid:                {tracker.format_matra_grid()}")
+    else:
+        print("Tempo:               not locked (insufficient tabla strokes)")
+    return 0
+
+
 def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
     capture = DualAudioCapture(cfg.audio, singer_only=args.singer_only)
     pipeline = VocalPitchPipeline(cfg.audio.sample_rate, cfg.pitch)
     singer_meter = LevelMeter(cfg.audio.sample_rate, clip_threshold=cfg.tabla.clip_threshold)
     tabla_monitor = TablaInputMonitor(cfg.audio.sample_rate, cfg.tabla)
+    tabla_strokes = TablaStrokeDetector(
+        sample_rate=cfg.audio.sample_rate,
+        onset_multiplier=cfg.taal.onset_multiplier,
+        bass_ratio_threshold=cfg.taal.bass_ratio_threshold,
+    )
+    taal_tracker = TaalTracker(
+        taal=cfg.taal.name,
+        min_bpm=cfg.taal.min_bpm,
+        max_bpm=cfg.taal.max_bpm,
+        initial_bpm=cfg.taal.initial_bpm,
+    )
     tonic_detector = _create_tonic_detector(cfg)
     swara_mapper = SwaraMapper(tuning=cfg.music.tuning)  # type: ignore[arg-type]
     hop_s = cfg.pitch.hop_size / float(cfg.audio.sample_rate)
@@ -698,6 +774,9 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
             tabla_chunk, _, _ = capture.tabla_buffer.read_all()
             if tabla_chunk.size > 0:
                 latest_tabla = tabla_monitor.push_samples(tabla_chunk)
+                for st in tabla_strokes.push_samples(tabla_chunk):
+                    taal_tracker.on_stroke(st)
+            taal_tracker.advance(elapsed_s)
 
     try:
         if use_rich and rich_live_cls is not None:
@@ -721,6 +800,7 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
                                 harmonium_state=harmonium_engine.state() if harmonium_engine else None,
                                 output_diag=harmonium_output.diagnostics() if harmonium_output else None,
                                 perf_state=latest_perf_snap,
+                                taal_tracker=taal_tracker if not capture.singer_only else None,
                             )
                         )
                         last_display = elapsed
@@ -864,6 +944,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         )
         print(f"Saved raga improvisation demo WAV to: {out}")
         return 0
+
+    if args.tabla_wav:
+        return run_tabla_replay(cfg, args)
 
     if args.singer_wav:
         return run_replay(cfg, args)

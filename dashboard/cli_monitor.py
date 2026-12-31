@@ -16,6 +16,7 @@ from music.tonic_detector import TonicEstimate
 from pitch.base import PitchEstimate
 from pitch.pipeline import LatencyStats
 from pitch.trajectory import PitchTrajectoryBuffer
+from rhythm.taal_tracker import TaalState, TaalTracker
 from rhythm.tabla_monitor import TablaMonitorSnapshot
 
 try:
@@ -121,8 +122,9 @@ def build_rich_renderable(
     output_diag: Optional[OutputDiagnostics] = None,
     phrase_state: Optional[PhraseDetectorState] = None,
     perf_state: Optional[PerformanceSnapshot] = None,
+    taal_tracker: Optional[TaalTracker] = None,
 ):
-    """Build a flicker-free Rich layout table for Phases 1-5 monitoring."""
+    """Build a flicker-free Rich layout table for Phases 1-7 monitoring."""
     if Table is None or Panel is None or Text is None:
         return format_plain_line(
             elapsed_s, pitch, singer_level, tabla, diag, latency, tonic=tonic, swara=swara
@@ -240,7 +242,7 @@ def build_rich_renderable(
         s_text = Text(f"Device [{s_diag.device_index}] {s_diag.device_name} (ch {s_diag.channel}) - waiting", style="dim")
     table.add_row("Singer Mic (Ch 1)", s_text)
 
-    # Tabla mic status (independent level monitor — Phase 7 handles taal tracking)
+    # Tabla mic status (independent level monitor)
     t_diag = diag.tabla
     if not t_diag.enabled:
         t_text = Text("Disabled (--singer-only mode). Pass --tabla-device or use stereo input.", style="dim")
@@ -261,7 +263,28 @@ def build_rich_renderable(
         )
     else:
         t_text = Text(f"Device [{t_diag.device_index}] {t_diag.device_name} (ch {t_diag.channel}) - waiting", style="dim")
-    table.add_row("Tabla Mic (Level Only)", t_text)
+    table.add_row("Tabla Mic (Ch 2)", t_text)
+
+    # Real-time Taal / Sam / Tali / Khali tracker (Phase 7)
+    if taal_tracker is not None:
+        ts: TaalState = taal_tracker.current
+        if not ts.locked or ts.estimated_bpm is None:
+            taal_text = Text(
+                f"{ts.taal_name} | CALIBRATING tempo from live tabla strokes ({ts.stroke_count} strokes seen)",
+                style="yellow",
+            )
+        else:
+            mk_style = "bold red" if ts.marker == "SAM" else ("bold yellow" if ts.marker == "KHALI" else ("bold green" if ts.marker == "TALI" else "white"))
+            mk_tag = f" [{ts.marker}]" if ts.marker else ""
+            taal_text = Text()
+            taal_text.append(f"{ts.taal_name} | {ts.estimated_bpm:5.1f} BPM ", style="bold white")
+            taal_text.append(f"| Matra {ts.current_matra:>2}/{ts.num_matras}{mk_tag}", style=mk_style)
+            taal_text.append(
+                f" ({ts.expected_bol}) | Next Sam: {ts.matras_until_sam} beats "
+                f"({ts.time_to_next_sam_s or 0.0:.1f}s) | Sam conf: {ts.sam_confidence * 100:.0f}%\n"
+            )
+            taal_text.append(taal_tracker.format_matra_grid(), style="cyan")
+        table.add_row("Taal & Rhythm", taal_text)
 
     # Performance-state controller (Phase 5)
     if perf_state is not None:
@@ -354,7 +377,7 @@ def build_rich_renderable(
 
     return Panel(
         table,
-        title="AI Hindustani Classical Harmonium Accompanist - Phases 1-5 Monitor",
-        subtitle="Dual capture + F0/Sa/swara + ornaments + phrase handoff + harmonium (Ctrl+C)",
+        title="AI Hindustani Classical Harmonium Accompanist - Phases 1-7 Monitor",
+        subtitle="Dual capture + F0/Sa/swara + ornaments + phrases + raga + Teentaal + harmonium (Ctrl+C)",
         border_style="cyan",
     )

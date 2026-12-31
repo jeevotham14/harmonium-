@@ -76,6 +76,14 @@ raga:
   min_notes: 3                  # Min notes per improvised harmonium response
   seed: null                    # Optional RNG seed for reproducible responses
 
+taal:
+  name: teentaal                # Supported initially: teentaal
+  initial_bpm: null             # null = auto-detect tempo from live tabla strokes
+  min_bpm: 45.0                 # Lower BPM bound for tempo estimation
+  max_bpm: 220.0                # Upper BPM bound for tempo estimation
+  onset_multiplier: 2.4         # Adaptive spectral-flux onset sensitivity
+  bass_ratio_threshold: 0.38    # Bayan (bass) vs Dayan (dry khali) stroke threshold
+
 tabla:
   frame_size: 512           # Samples (~11.6 ms energy window)
   clip_threshold: 0.98      # Linear amplitude threshold for clipping alert

@@ -233,6 +233,26 @@ class RagaConfig:
 
 
 @dataclass
+class TaalConfig:
+    name: str = "teentaal"
+    initial_bpm: Optional[float] = None
+    min_bpm: float = 45.0
+    max_bpm: float = 220.0
+    onset_multiplier: float = 2.4
+    bass_ratio_threshold: float = 0.38
+
+    def validate(self) -> None:
+        if self.name not in {"teentaal"}:
+            raise ValueError(f"taal.name must be 'teentaal', got {self.name!r}")
+        if not (20.0 <= self.min_bpm < self.max_bpm <= 360.0):
+            raise ValueError(f"Invalid taal BPM range [{self.min_bpm}, {self.max_bpm}]")
+        if self.initial_bpm is not None and not (self.min_bpm <= self.initial_bpm <= self.max_bpm):
+            raise ValueError("taal.initial_bpm must lie within [min_bpm, max_bpm]")
+        if not (0.05 <= self.bass_ratio_threshold <= 0.95):
+            raise ValueError("taal.bass_ratio_threshold must be in [0.05, 0.95]")
+
+
+@dataclass
 class TablaConfig:
     frame_size: int = 512
     clip_threshold: float = 0.98
@@ -271,6 +291,7 @@ class AppConfig:
     harmonium: HarmoniumConfig = field(default_factory=HarmoniumConfig)
     phrase: PhraseConfig = field(default_factory=PhraseConfig)
     raga: RagaConfig = field(default_factory=RagaConfig)
+    taal: TaalConfig = field(default_factory=TaalConfig)
     tabla: TablaConfig = field(default_factory=TablaConfig)
     monitor: MonitorConfig = field(default_factory=MonitorConfig)
 
@@ -282,6 +303,7 @@ class AppConfig:
         self.harmonium.validate()
         self.phrase.validate()
         self.raga.validate()
+        self.taal.validate()
         self.tabla.validate()
         self.monitor.validate()
 
@@ -305,7 +327,7 @@ def load_config(path: Optional[Union[str, Path]] = None) -> AppConfig:
         raw = yaml.safe_load(fh) or {}
     if not isinstance(raw, dict):
         raise ValueError(f"Configuration root must be a mapping, got {type(raw).__name__}")
-    allowed_sections = {"audio", "pitch", "music", "trajectory", "harmonium", "phrase", "raga", "tabla", "monitor"}
+    allowed_sections = {"audio", "pitch", "music", "trajectory", "harmonium", "phrase", "raga", "taal", "tabla", "monitor"}
     unknown_sections = set(raw.keys()) - allowed_sections
     if unknown_sections:
         raise ValueError(f"Unknown config sections: {sorted(unknown_sections)}")
@@ -317,6 +339,7 @@ def load_config(path: Optional[Union[str, Path]] = None) -> AppConfig:
         harmonium=_merge_dataclass(HarmoniumConfig, raw.get("harmonium")),
         phrase=_merge_dataclass(PhraseConfig, raw.get("phrase")),
         raga=_merge_dataclass(RagaConfig, raw.get("raga")),
+        taal=_merge_dataclass(TaalConfig, raw.get("taal")),
         tabla=_merge_dataclass(TablaConfig, raw.get("tabla")),
         monitor=_merge_dataclass(MonitorConfig, raw.get("monitor")),
     )

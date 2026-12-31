@@ -531,8 +531,10 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
         harmonium_follower = HarmoniumFollower(
             harmonium_engine,
             mode=cfg.harmonium.mode,  # type: ignore[arg-type]
-            hold_unvoiced_s=cfg.harmonium.hold_unvoiced_ms * 0.001,
-            min_confidence=cfg.pitch.min_confidence,
+            hold_unvoiced_s=min(cfg.harmonium.hold_unvoiced_ms, 50.0) * 0.001,
+            min_confidence=max(cfg.pitch.min_confidence, 0.72),
+            onset_confirm_frames=4,
+            self_echo_guard=True,
             tuning=cfg.music.tuning,
             tonic_hz=cfg.music.tonic_hz,
         )

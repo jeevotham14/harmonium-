@@ -148,7 +148,7 @@ def test_midi_polyphony_pitch_bend_and_controls() -> None:
 
 def test_harmonium_follower_hysteresis_and_release() -> None:
     eng = HarmoniumEngine(sample_rate=44100, register="male", volume=0.7)
-    follower = HarmoniumFollower(eng, mode="continuous", hold_unvoiced_s=0.055, min_confidence=0.5)
+    follower = HarmoniumFollower(eng, mode="continuous", hold_unvoiced_s=0.055, min_confidence=0.5, onset_confirm_frames=1)
 
     def _pt(t: float, voiced: bool, hz: float = 240.0) -> TrajectoryPoint:
         return TrajectoryPoint(
@@ -179,6 +179,7 @@ def test_harmonium_follower_keyboard_mode_plays_separate_discrete_keys() -> None
         key_hysteresis_cents=22.0,
         min_note_hold_s=0.03,
         min_confidence=0.5,
+        onset_confirm_frames=1,
     )
 
     def _pt(t: float, hz: float) -> TrajectoryPoint:
@@ -208,7 +209,7 @@ def test_harmonium_follower_keyboard_mode_plays_separate_discrete_keys() -> None
 
 def test_hybrid_mode_never_autotunes_to_12tet_and_varies_dynamics() -> None:
     eng = HarmoniumEngine(sample_rate=44100, register="coupled_bm", volume=0.7)
-    follower = HarmoniumFollower(eng, mode="hybrid", tuning="just", tonic_hz=240.0)
+    follower = HarmoniumFollower(eng, mode="hybrid", tuning="just", tonic_hz=240.0, onset_confirm_frames=1)
 
     def _pt(t: float, hz: float, vel_c_s: float = 0.0, conf: float = 0.92) -> TrajectoryPoint:
         return TrajectoryPoint(
@@ -232,7 +233,7 @@ def test_hybrid_mode_never_autotunes_to_12tet_and_varies_dynamics() -> None:
 
 def test_keyboard_mode_uses_just_intonation_relative_to_sa() -> None:
     eng = HarmoniumEngine(sample_rate=44100, register="male", volume=0.7)
-    follower = HarmoniumFollower(eng, mode="keyboard", tuning="just", tonic_hz=240.0)
+    follower = HarmoniumFollower(eng, mode="keyboard", tuning="just", tonic_hz=240.0, onset_confirm_frames=1)
 
     # Sing near Shuddha Ga (Just 5/4 * 240 = 300.0 Hz, vs 12-TET 302.38 Hz)
     pt = TrajectoryPoint(
@@ -266,6 +267,48 @@ def test_sampled_harmonium_loads_and_loops_cleanly(tmp_path: Path) -> None:
     assert float(np.sqrt(np.mean(out[4096:] ** 2))) > 0.05
     # Equal-power loop crossfade prevents hard discontinuity
     assert float(np.max(np.abs(np.diff(out)))) < 0.25
+
+
+def test_follower_ignores_stray_blips_and_harmonic_bleed() -> None:
+    eng = HarmoniumEngine(sample_rate=44100, register="male", volume=0.7)
+    follower = HarmoniumFollower(
+        eng,
+        mode="keyboard",
+        tuning="just",
+        tonic_hz=240.0,
+        min_confidence=0.72,
+        onset_confirm_frames=4,
+        self_echo_guard=True,
+    )
+
+    def _pt(t: float, hz: float, conf: float = 0.90) -> TrajectoryPoint:
+        return TrajectoryPoint(
+            timestamp_s=t, voiced=(hz > 0), confidence=conf if hz > 0 else 0.0,
+            raw_f0_hz=hz, smoothed_f0_hz=hz, sa_hz=240.0,
+            raw_cents_from_sa=0.0, smoothed_cents_from_sa=0.0,
+            velocity_cents_per_s=0.0, swara="S" if hz > 0 else None,
+            display_symbol="S" if hz > 0 else None, deviation_cents=0.0,
+        )
+
+    # 1-3 stray noisy frames must NOT trigger a random harmonium note
+    for i in range(3):
+        follower.update(_pt(i * 0.006, 240.0, conf=0.85))
+    assert follower.active_key is None
+
+    # 4th consecutive confident frame triggers Sa cleanly
+    follower.update(_pt(0.018, 240.0, conf=0.88))
+    sa_key = follower.active_key
+    assert sa_key is not None
+
+    # Speaker-to-mic harmonic/octave bleed (480 Hz = 2x, 720 Hz = 3x) must NOT hijack the key
+    follower.update(_pt(0.15, 480.0, conf=0.92))
+    assert follower.active_key == sa_key
+    follower.update(_pt(0.20, 720.0, conf=0.92))
+    assert follower.active_key == sa_key
+
+    # Silence after note releases cleanly
+    follower.update(_pt(0.30, 0.0))
+    assert follower.active_key is None
 
 
 def test_demo_wav_and_render_latency_budget(tmp_path: Path) -> None:

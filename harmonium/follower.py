@@ -29,11 +29,13 @@ class HarmoniumFollower:
         self,
         engine: HarmoniumEngine,
         mode: FollowerMode = "hybrid",
-        hold_unvoiced_s: float = 0.065,
+        hold_unvoiced_s: float = 0.045,
         velocity: float = 0.82,
-        min_confidence: float = 0.50,
-        key_hysteresis_cents: float = 24.0,
-        min_note_hold_s: float = 0.036,
+        min_confidence: float = 0.72,
+        onset_confirm_frames: int = 4,
+        key_hysteresis_cents: float = 30.0,
+        min_note_hold_s: float = 0.085,
+        self_echo_guard: bool = True,
         tuning: str = "just",
         tonic_hz: Optional[float] = None,
     ) -> None:
@@ -46,8 +48,10 @@ class HarmoniumFollower:
         self.hold_unvoiced_s = float(max(0.0, hold_unvoiced_s))
         self.velocity = float(max(0.05, min(1.0, velocity)))
         self.min_confidence = float(min_confidence)
+        self.onset_confirm_frames = int(max(1, onset_confirm_frames))
         self.key_hysteresis_cents = float(max(0.0, key_hysteresis_cents))
         self.min_note_hold_s = float(max(0.0, min_note_hold_s))
+        self.self_echo_guard = bool(self_echo_guard)
         self.swara_mapper = SwaraMapper(tuning="equal" if tuning == "equal" else "just")
         self.tonic_hz = tonic_hz
 
@@ -56,6 +60,7 @@ class HarmoniumFollower:
         self._prev_freq_hz: Optional[float] = None
         self._active_key: Optional[int] = None
         self._active_key_since: float = 0.0
+        self._voiced_streak: int = 0
         self._phrase_time_s: float = 0.0
         self._smoothed_vel: float = self.velocity * 0.85
         self._enabled = True
@@ -87,9 +92,23 @@ class HarmoniumFollower:
         self._prev_freq_hz = None
         self._active_key = None
         self._active_key_since = 0.0
+        self._voiced_streak = 0
         self._phrase_time_s = 0.0
         self._smoothed_vel = self.velocity * 0.85
         self.engine.all_notes_off()
+
+    def _is_likely_harmonic_echo(self, incoming_hz: float) -> bool:
+        """Detect speaker-to-mic harmonic/octave bleed (0.5x, 2x, 3x of current sounding key)."""
+        if not self.self_echo_guard or self._last_freq_hz <= 25.0:
+            return False
+        if self._active_key is None and self._prev_freq_hz is None:
+            return False
+        ratio = incoming_hz / self._last_freq_hz
+        # Match 0.5x (octave drop), 2x (2nd harmonic), or 3x (3rd harmonic) within ~35 cents
+        for target_r in (0.5, 2.0, 3.0):
+            if abs(1200.0 * math.log2(ratio / target_r)) <= 35.0:
+                return True
+        return False
 
     def _expressive_velocity(self, point: TrajectoryPoint) -> float:
         """Compute natural, non-uniform phrase dynamics from confidence, pitch height, and motion."""
@@ -143,6 +162,16 @@ class HarmoniumFollower:
             return
 
         if point.voiced and point.smoothed_f0_hz > 25.0 and point.confidence >= self.min_confidence:
+            self._voiced_streak += 1
+            # Debounce initial note onset: ignore 1-3 frame stray blips/noise/clicks
+            if self._active_key is None and self._prev_freq_hz is None and self._voiced_streak < self.onset_confirm_frames:
+                return
+
+            # Suppress accidental octave/harmonic retriggering from speaker-to-mic bleed
+            if (self._active_key is not None or self._prev_freq_hz is not None) and self._is_likely_harmonic_echo(point.smoothed_f0_hz):
+                self._last_voiced_t = point.timestamp_s
+                return
+
             self._last_voiced_t = point.timestamp_s
             vel = self._expressive_velocity(point)
 
@@ -182,6 +211,7 @@ class HarmoniumFollower:
             return
 
         # Hold briefly across micro-dropouts; otherwise release smoothly
+        self._voiced_streak = 0
         still_holding = (
             self._last_voiced_t is not None
             and (point.timestamp_s - self._last_voiced_t) <= self.hold_unvoiced_s

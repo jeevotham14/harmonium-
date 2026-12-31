@@ -1,5 +1,6 @@
-"""Phase 2: Automatic tonic (Sa) detection and Hindustani swara mapping."""
+"""Phase 2 & 3: Tonic detection, Hindustani swara mapping, and ornament recognition."""
 
+from .ornaments import OrnamentEvent, OrnamentKind, OrnamentRecognizer
 from .swara import (
     SAPTAK_NAMES,
     SWARA_DEFINITIONS,
@@ -13,6 +14,9 @@ from .swara import (
 from .tonic_detector import TonicCandidate, TonicDetector, TonicEstimate, TonicSource
 
 __all__ = [
+    "OrnamentEvent",
+    "OrnamentKind",
+    "OrnamentRecognizer",
     "SAPTAK_NAMES",
     "SWARA_DEFINITIONS",
     "SwaraMapper",

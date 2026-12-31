@@ -127,6 +127,29 @@ class MusicConfig:
 
 
 @dataclass
+class TrajectoryConfig:
+    history_seconds: float = 8.0
+    min_cutoff_hz: float = 4.0
+    beta: float = 0.015
+    d_cutoff_hz: float = 12.0
+    enable_despike: bool = True
+    despike_threshold_cents: float = 250.0
+    ornament_window_s: float = 1.6
+
+    def validate(self) -> None:
+        if self.history_seconds <= 0.5:
+            raise ValueError("trajectory.history_seconds must be > 0.5")
+        if self.min_cutoff_hz <= 0.0 or self.d_cutoff_hz <= 0.0:
+            raise ValueError("trajectory cutoff frequencies must be > 0")
+        if self.beta < 0.0:
+            raise ValueError("trajectory.beta must be >= 0")
+        if self.despike_threshold_cents <= 0.0:
+            raise ValueError("trajectory.despike_threshold_cents must be > 0")
+        if self.ornament_window_s < 0.4:
+            raise ValueError("trajectory.ornament_window_s must be >= 0.4")
+
+
+@dataclass
 class TablaConfig:
     frame_size: int = 512
     clip_threshold: float = 0.98
@@ -161,6 +184,7 @@ class AppConfig:
     audio: AudioConfig = field(default_factory=AudioConfig)
     pitch: PitchConfig = field(default_factory=PitchConfig)
     music: MusicConfig = field(default_factory=MusicConfig)
+    trajectory: TrajectoryConfig = field(default_factory=TrajectoryConfig)
     tabla: TablaConfig = field(default_factory=TablaConfig)
     monitor: MonitorConfig = field(default_factory=MonitorConfig)
 
@@ -168,6 +192,7 @@ class AppConfig:
         self.audio.validate()
         self.pitch.validate(self.audio.sample_rate)
         self.music.validate()
+        self.trajectory.validate()
         self.tabla.validate()
         self.monitor.validate()
 
@@ -191,7 +216,7 @@ def load_config(path: Optional[Union[str, Path]] = None) -> AppConfig:
         raw = yaml.safe_load(fh) or {}
     if not isinstance(raw, dict):
         raise ValueError(f"Configuration root must be a mapping, got {type(raw).__name__}")
-    allowed_sections = {"audio", "pitch", "music", "tabla", "monitor"}
+    allowed_sections = {"audio", "pitch", "music", "trajectory", "tabla", "monitor"}
     unknown_sections = set(raw.keys()) - allowed_sections
     if unknown_sections:
         raise ValueError(f"Unknown config sections: {sorted(unknown_sections)}")
@@ -199,6 +224,7 @@ def load_config(path: Optional[Union[str, Path]] = None) -> AppConfig:
         audio=_merge_dataclass(AudioConfig, raw.get("audio")),
         pitch=_merge_dataclass(PitchConfig, raw.get("pitch")),
         music=_merge_dataclass(MusicConfig, raw.get("music")),
+        trajectory=_merge_dataclass(TrajectoryConfig, raw.get("trajectory")),
         tabla=_merge_dataclass(TablaConfig, raw.get("tabla")),
         monitor=_merge_dataclass(MonitorConfig, raw.get("monitor")),
     )

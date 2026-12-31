@@ -1,7 +1,7 @@
 """Dashboard UI module.
 
-Phase 1: Live terminal monitor (`dashboard.cli_monitor`).
-Later phases: Streamlit control dashboard with live pitch trajectory plots.
+Phases 1-3: Live terminal monitor (`dashboard.cli_monitor`) and trajectory plots (`dashboard.trajectory_plot`).
+Later phases: Streamlit control dashboard.
 """
 
 from .cli_monitor import build_rich_renderable, format_plain_line

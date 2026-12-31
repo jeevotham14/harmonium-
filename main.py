@@ -1,17 +1,10 @@
-"""AI Hindustani Classical Harmonium Accompanist - Phase 1 & 2 Entry Point.
+"""AI Hindustani Classical Harmonium Accompanist - Phases 1-3 Entry Point.
 
-Phase 1 scope:
-1. Separate singer and tabla audio capture (two mics or multichannel interface).
-2. Real-time continuous vocal F0 estimation (FFT-accelerated YIN).
-3. Reliable periodicity + RMS pitch confidence estimate.
-4. Live frequency & diagnostics display (Rich terminal UI or --plain).
-5. Independent tabla input-level monitoring (RMS, peak hold, clipping, spikes).
-6. Measured latency breakdown and optional CSV logging for real-singer validation.
-
-Phase 2 scope:
-7. Automatic tonic (Sa) detection using a raga-agnostic Sa/Pa/Ma harmonic template
-   with stability weighting and manual override (--tonic).
-8. Continuous Hindustani swara & saptak mapping preserving microtonal cent deviation.
+Phase 1: Dual mic capture, FFT-YIN F0 + confidence, tabla level monitor.
+Phase 2: Automatic tonic (Sa) detection and continuous Hindustani swara mapping.
+Phase 3: Edge-preserving pitch trajectory smoothing (One-Euro + median despike),
+         real-time ornament recognition (meend, kan, gamak, andolan, vibrato),
+         live ASCII contour, offline WAV replay (--singer-wav), and Matplotlib plot.
 """
 
 from __future__ import annotations
@@ -28,12 +21,16 @@ import numpy as np
 from audio.capture import DualAudioCapture
 from audio.devices import format_device_table, list_devices
 from audio.level_meter import LevelMeter, LevelMetrics
+from audio.replay import analyze_vocal_file
 from config.settings import AppConfig, load_config
 from dashboard.cli_monitor import build_rich_renderable, format_plain_line
+from dashboard.trajectory_plot import save_trajectory_plot
+from music.ornaments import OrnamentEvent, OrnamentRecognizer
 from music.swara import SwaraMapper, SwaraReading, parse_tonic_spec
 from music.tonic_detector import TonicDetector, TonicEstimate
 from pitch.base import PitchEstimate
 from pitch.pipeline import VocalPitchPipeline
+from pitch.trajectory import PitchTrajectoryBuffer
 from pitch.yin_detector import YinPitchDetector
 from rhythm.tabla_monitor import TablaInputMonitor, TablaMonitorSnapshot
 
@@ -115,7 +112,19 @@ def build_parser() -> argparse.ArgumentParser:
         "--record-csv",
         type=str,
         default=None,
-        help="Optional CSV path to log raw F0, confidence, singer dBFS, and tabla dBFS.",
+        help="Optional CSV path to log raw/smoothed F0, confidence, swara, cents, and tabla dBFS.",
+    )
+    parser.add_argument(
+        "--singer-wav",
+        type=str,
+        default=None,
+        help="Offline replay mode: analyze a recorded vocal file (.wav/.flac/.mp3/.m4a).",
+    )
+    parser.add_argument(
+        "--plot-trajectory",
+        type=str,
+        default=None,
+        help="Save an annotated Matplotlib continuous pitch trajectory PNG to this path.",
     )
     return parser
 
@@ -278,6 +287,65 @@ def _create_tonic_detector(cfg: AppConfig) -> TonicDetector:
     )
 
 
+def run_replay(cfg: AppConfig, args: argparse.Namespace) -> int:
+    result = analyze_vocal_file(args.singer_wav, cfg)
+    print(f"Analyzed file:   {result.audio_path}")
+    print(f"Duration:        {result.duration_s:.2f} s @ {result.sample_rate} Hz")
+    print(f"Voiced frames:   {result.voiced_ratio * 100:.1f}%")
+    if result.tonic.sa_hz is not None:
+        print(
+            f"Tonic (Sa):      {result.tonic.sa_hz:.2f} Hz (~{result.tonic.note_label} "
+            f"{result.tonic.note_cents_off:+.1f}c) | source={result.tonic.source} | "
+            f"conf={result.tonic.confidence * 100:.1f}%"
+        )
+    else:
+        print("Tonic (Sa):      not locked (insufficient voiced audio)")
+    print(
+        f"DSP latency:     avg={result.dsp_mean_ms:.3f} ms | p95={result.dsp_p95_ms:.3f} ms"
+    )
+    print(f"Ornaments ({len(result.ornaments)}):")
+    for ev in result.ornaments:
+        print(f"  [{ev.start_s:5.2f}s-{ev.end_s:5.2f}s] {ev.kind.upper():<7} {ev.description}")
+
+    if args.record_csv:
+        csv_path = Path(args.record_csv)
+        csv_path.parent.mkdir(parents=True, exist_ok=True)
+        with csv_path.open("w", newline="", encoding="utf-8") as fh:
+            w = csv.writer(fh)
+            w.writerow(
+                [
+                    "timestamp_s", "voiced", "raw_f0_hz", "smoothed_f0_hz", "confidence",
+                    "raw_cents_from_sa", "smoothed_cents_from_sa", "velocity_cents_per_s",
+                    "swara", "deviation_cents",
+                ]
+            )
+            for p in result.points:
+                w.writerow(
+                    [
+                        f"{p.timestamp_s:.4f}", int(p.voiced),
+                        f"{p.raw_f0_hz:.3f}", f"{p.smoothed_f0_hz:.3f}", f"{p.confidence:.4f}",
+                        f"{p.raw_cents_from_sa:.2f}" if p.raw_cents_from_sa is not None else "",
+                        f"{p.smoothed_cents_from_sa:.2f}" if p.smoothed_cents_from_sa is not None else "",
+                        f"{p.velocity_cents_per_s:.1f}",
+                        p.display_symbol or "",
+                        f"{p.deviation_cents:.2f}" if p.deviation_cents is not None else "",
+                    ]
+                )
+        print(f"Saved CSV log to: {args.record_csv}")
+
+    if args.plot_trajectory:
+        out = save_trajectory_plot(
+            result.points,
+            result.ornaments,
+            args.plot_trajectory,
+            title=f"Pitch Trajectory: {result.audio_path.name}",
+            tuning=cfg.music.tuning,
+            sa_hz=result.tonic.sa_hz,
+        )
+        print(f"Saved trajectory plot to: {out}")
+    return 0
+
+
 def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
     capture = DualAudioCapture(cfg.audio, singer_only=args.singer_only)
     pipeline = VocalPitchPipeline(cfg.audio.sample_rate, cfg.pitch)
@@ -285,6 +353,23 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
     tabla_monitor = TablaInputMonitor(cfg.audio.sample_rate, cfg.tabla)
     tonic_detector = _create_tonic_detector(cfg)
     swara_mapper = SwaraMapper(tuning=cfg.music.tuning)  # type: ignore[arg-type]
+    hop_s = cfg.pitch.hop_size / float(cfg.audio.sample_rate)
+    trajectory = PitchTrajectoryBuffer(
+        history_seconds=cfg.trajectory.history_seconds,
+        hop_seconds=hop_s,
+        min_cutoff_hz=cfg.trajectory.min_cutoff_hz,
+        beta=cfg.trajectory.beta,
+        d_cutoff_hz=cfg.trajectory.d_cutoff_hz,
+        enable_despike=cfg.trajectory.enable_despike,
+        despike_threshold_cents=cfg.trajectory.despike_threshold_cents,
+        swara_mapper=swara_mapper,
+    )
+    recognizer = OrnamentRecognizer(
+        swara_mapper=swara_mapper,
+        window_seconds=cfg.trajectory.ornament_window_s,
+    )
+    detected_ornaments: list[OrnamentEvent] = []
+    frame_idx = 0
 
     csv_file = None
     csv_writer = None
@@ -298,6 +383,7 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
                 "elapsed_s",
                 "voiced",
                 "f0_hz",
+                "smoothed_f0_hz",
                 "confidence",
                 "aperiodicity",
                 "sa_hz",
@@ -307,7 +393,10 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
                 "swara_name",
                 "saptak",
                 "cents_from_sa",
+                "smoothed_cents_from_sa",
+                "velocity_cents_per_s",
                 "deviation_cents",
+                "ornament",
                 "singer_rms_dbfs",
                 "singer_clipped",
                 "tabla_rms_dbfs",
@@ -348,7 +437,7 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
     latest_swara: Optional[SwaraReading] = None
 
     def _poll_once(elapsed_s: float) -> None:
-        nonlocal latest_pitch, latest_singer_level, latest_tabla, latest_tonic, latest_swara
+        nonlocal latest_pitch, latest_singer_level, latest_tabla, latest_tonic, latest_swara, frame_idx
 
         singer_chunk, singer_ts, _ = capture.singer_buffer.read_all()
         if singer_chunk.size > 0:
@@ -359,8 +448,21 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
                 for est in estimates:
                     latest_pitch = est
                     latest_tonic = tonic_detector.update(est.f0_hz, est.confidence, est.voiced)
+                    sample_ts = (frame_idx * cfg.pitch.hop_size + cfg.pitch.frame_size * 0.5) / float(cfg.audio.sample_rate)
+                    frame_idx += 1
+                    pt = trajectory.push(
+                        f0_hz=est.f0_hz,
+                        confidence=est.confidence,
+                        voiced=est.voiced,
+                        sa_hz=latest_tonic.sa_hz,
+                        timestamp_s=sample_ts,
+                    )
+                    new_orns = recognizer.update(trajectory.points, sample_ts)
+                    if new_orns:
+                        detected_ornaments.extend(new_orns)
+                    orn_label = new_orns[-1].kind if new_orns else ""
                     if est.voiced and latest_tonic.sa_hz is not None:
-                        latest_swara = swara_mapper.map_frequency(est.f0_hz, latest_tonic.sa_hz)
+                        latest_swara = swara_mapper.map_frequency(pt.smoothed_f0_hz, latest_tonic.sa_hz)
                     else:
                         latest_swara = None
                     if csv_writer is not None:
@@ -369,6 +471,7 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
                                 f"{elapsed_s:.4f}",
                                 int(est.voiced),
                                 f"{est.f0_hz:.3f}",
+                                f"{pt.smoothed_f0_hz:.3f}",
                                 f"{est.confidence:.4f}",
                                 f"{est.aperiodicity:.4f}",
                                 f"{latest_tonic.sa_hz:.3f}" if latest_tonic.sa_hz is not None else "",
@@ -377,8 +480,11 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
                                 latest_swara.display_symbol if latest_swara else "",
                                 latest_swara.swara_name if latest_swara else "",
                                 latest_swara.saptak if latest_swara else "",
-                                f"{latest_swara.cents_from_sa:.2f}" if latest_swara else "",
+                                f"{pt.raw_cents_from_sa:.2f}" if pt.raw_cents_from_sa is not None else "",
+                                f"{pt.smoothed_cents_from_sa:.2f}" if pt.smoothed_cents_from_sa is not None else "",
+                                f"{pt.velocity_cents_per_s:.1f}",
                                 f"{latest_swara.deviation_cents:.2f}" if latest_swara else "",
+                                orn_label,
                                 f"{est.rms_dbfs:.2f}",
                                 int(latest_singer_level.clipped),
                                 f"{t_lv.rms_dbfs:.2f}" if t_lv else "",
@@ -410,6 +516,8 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
                                 pipeline.latency_stats(),
                                 tonic=latest_tonic,
                                 swara=latest_swara,
+                                trajectory=trajectory,
+                                ornaments=detected_ornaments,
                             )
                         )
                         last_display = elapsed
@@ -450,8 +558,19 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
         if csv_file is not None:
             csv_file.close()
         _print_summary(total_elapsed, capture, pipeline, tabla_monitor, tonic_detector)
+        print(f"Ornaments seen:  {len(detected_ornaments)}")
         if args.record_csv:
             print(f"Saved CSV log to: {args.record_csv}")
+        if args.plot_trajectory:
+            out = save_trajectory_plot(
+                trajectory.points,
+                detected_ornaments,
+                args.plot_trajectory,
+                title="Live Vocal Pitch Trajectory & Ornaments",
+                tuning=cfg.music.tuning,
+                sa_hz=latest_tonic.sa_hz,
+            )
+            print(f"Saved trajectory plot to: {out}")
     return 0
 
 
@@ -476,6 +595,9 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     if args.benchmark:
         return run_benchmark(cfg)
+
+    if args.singer_wav:
+        return run_replay(cfg, args)
 
     return run_live(cfg, args)
 

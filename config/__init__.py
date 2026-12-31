@@ -7,6 +7,7 @@ from .settings import (
     MusicConfig,
     PitchConfig,
     TablaConfig,
+    TrajectoryConfig,
     load_config,
 )
 
@@ -17,5 +18,6 @@ __all__ = [
     "MusicConfig",
     "PitchConfig",
     "TablaConfig",
+    "TrajectoryConfig",
     "load_config",
 ]

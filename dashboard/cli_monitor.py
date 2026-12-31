@@ -6,10 +6,12 @@ from typing import Optional
 
 from audio.capture import DualCaptureDiagnostics
 from audio.level_meter import LevelMetrics
+from music.ornaments import OrnamentEvent
 from music.swara import SwaraReading
 from music.tonic_detector import TonicEstimate
 from pitch.base import PitchEstimate
 from pitch.pipeline import LatencyStats
+from pitch.trajectory import PitchTrajectoryBuffer
 from rhythm.tabla_monitor import TablaMonitorSnapshot
 
 try:
@@ -109,8 +111,10 @@ def build_rich_renderable(
     latency: LatencyStats,
     tonic: Optional[TonicEstimate] = None,
     swara: Optional[SwaraReading] = None,
+    trajectory: Optional[PitchTrajectoryBuffer] = None,
+    ornaments: Optional[list[OrnamentEvent]] = None,
 ):
-    """Build a flicker-free Rich layout table for Phase 1 & 2 monitoring."""
+    """Build a flicker-free Rich layout table for Phases 1-3 monitoring."""
     if Table is None or Panel is None or Text is None:
         return format_plain_line(
             elapsed_s, pitch, singer_level, tabla, diag, latency, tonic=tonic, swara=swara
@@ -195,6 +199,18 @@ def build_rich_renderable(
         )
     table.add_row("Swara Estimate", swara_text)
 
+    # Continuous pitch trajectory (ASCII contour)
+    if trajectory is not None:
+        contour = trajectory.render_ascii_trajectory(duration_s=2.5, width=56, height=6)
+        table.add_row("Pitch Trajectory", Text(contour, style="cyan"))
+
+    # Recent ornament detections
+    if ornaments:
+        lines = [f"[{ev.kind.upper():<7}] {ev.description}" for ev in ornaments[-3:]]
+        table.add_row("Ornaments (Live)", Text("\n".join(lines), style="magenta"))
+    elif trajectory is not None:
+        table.add_row("Ornaments (Live)", Text("Listening for meend / kan / gamak / andolan / vibrato...", style="dim"))
+
     # Singer mic status
     s_diag = diag.singer
     if singer_level is not None:
@@ -256,7 +272,7 @@ def build_rich_renderable(
 
     return Panel(
         table,
-        title="AI Hindustani Classical Harmonium Accompanist - Phase 1 & 2 Monitor",
-        subtitle="Continuous F0 + automatic tonic (Sa) + swara mapping + tabla level (Ctrl+C to stop)",
+        title="AI Hindustani Classical Harmonium Accompanist - Phases 1-3 Monitor",
+        subtitle="Continuous F0 + tonic (Sa) + swara + trajectory & ornaments + tabla level (Ctrl+C)",
         border_style="cyan",
     )

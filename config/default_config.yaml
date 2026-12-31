@@ -70,6 +70,12 @@ phrase:
   resume_confirm_s: 0.04        # Sustained voicing required to exit handoff (filters glitches)
   nyasa_velocity_max_c_s: 220.0 # Max trailing pitch slope to count as a settled ending
 
+raga:
+  name: yaman                   # Selected raga: yaman, bhairav, bhupali
+  max_notes: 8                  # Max notes per improvised harmonium response
+  min_notes: 3                  # Min notes per improvised harmonium response
+  seed: null                    # Optional RNG seed for reproducible responses
+
 tabla:
   frame_size: 512           # Samples (~11.6 ms energy window)
   clip_threshold: 0.98      # Linear amplitude threshold for clipping alert

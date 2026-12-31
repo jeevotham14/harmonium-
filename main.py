@@ -41,6 +41,9 @@ from pitch.base import PitchEstimate
 from pitch.pipeline import VocalPitchPipeline
 from pitch.trajectory import PitchTrajectoryBuffer
 from pitch.yin_detector import YinPitchDetector
+from raga.improviser import ImprovisedPhrase, RagaImproviser
+from raga.player import render_raga_demo_wav
+from raga.raga_definition import RAGAS
 from rhythm.tabla_monitor import TablaInputMonitor, TablaMonitorSnapshot
 
 
@@ -190,6 +193,19 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="With --singer-wav: render the harmonium following accompaniment to this WAV path.",
     )
+    parser.add_argument(
+        "--raga",
+        type=str,
+        choices=tuple(sorted(RAGAS.keys())),
+        default=None,
+        help="Selected raga for rule-validated improvisation (default: yaman).",
+    )
+    parser.add_argument(
+        "--render-raga-demo",
+        type=str,
+        default=None,
+        help="Generate 4 rule-validated raga-aware harmonium responses and render to WAV.",
+    )
     return parser
 
 
@@ -232,6 +248,8 @@ def apply_overrides(cfg: AppConfig, args: argparse.Namespace) -> AppConfig:
         cfg.harmonium.timbre = args.harmonium_timbre
     if args.harmonium_output_device is not None:
         cfg.harmonium.output_device = _parse_device_arg(args.harmonium_output_device)
+    if args.raga is not None:
+        cfg.raga.name = args.raga
     cfg.validate()
     return cfg
 
@@ -815,6 +833,36 @@ def main(argv: Optional[list[str]] = None) -> int:
             f"Rendered harmonium demo WAV: {out} "
             f"(Sa={sa_hz:.2f} Hz, source={src_desc}, volume={cfg.harmonium.volume:.2f})"
         )
+        return 0
+
+    if args.render_raga_demo:
+        engine = _create_harmonium_engine(cfg)
+        sa_hz = cfg.music.tonic_hz if cfg.music.tonic_hz is not None else 196.04
+        imp = RagaImproviser(
+            raga=cfg.raga.name,
+            tuning=cfg.music.tuning,
+            max_notes=cfg.raga.max_notes,
+            min_notes=cfg.raga.min_notes,
+            seed=cfg.raga.seed if cfg.raga.seed is not None else 42,
+        )
+        phrases: list[ImprovisedPhrase] = []
+        print(f"Generating 4 rule-validated responses for {imp.raga.name} (Sa={sa_hz:.2f} Hz, {cfg.music.tuning}):")
+        for i in range(4):
+            ph = imp.generate_response(preceding_phrase=None, window_s=3.0, sa_hz=sa_hz)
+            phrases.append(ph)
+            print(
+                f"  #{i + 1} [{ph.strategy:<20}] {' '.join(ph.symbols)} | "
+                f"dur={ph.total_duration_s:.2f}s | valid={ph.validation.valid} "
+                f"(score={ph.validation.adherence_score:.2f})"
+            )
+        out = render_raga_demo_wav(
+            args.render_raga_demo,
+            phrases,
+            engine,
+            sample_rate=cfg.audio.sample_rate,
+            sa_hz=sa_hz,
+        )
+        print(f"Saved raga improvisation demo WAV to: {out}")
         return 0
 
     if args.singer_wav:

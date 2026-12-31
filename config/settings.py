@@ -218,6 +218,21 @@ class PhraseConfig:
 
 
 @dataclass
+class RagaConfig:
+    name: str = "yaman"
+    max_notes: int = 8
+    min_notes: int = 3
+    seed: Optional[int] = None
+
+    def validate(self) -> None:
+        valid = {"yaman", "bhairav", "bhupali"}
+        if self.name not in valid:
+            raise ValueError(f"raga.name must be one of {sorted(valid)}, got {self.name!r}")
+        if self.max_notes < 3 or self.min_notes < 2 or self.min_notes > self.max_notes:
+            raise ValueError("Invalid raga min_notes/max_notes bounds")
+
+
+@dataclass
 class TablaConfig:
     frame_size: int = 512
     clip_threshold: float = 0.98
@@ -255,6 +270,7 @@ class AppConfig:
     trajectory: TrajectoryConfig = field(default_factory=TrajectoryConfig)
     harmonium: HarmoniumConfig = field(default_factory=HarmoniumConfig)
     phrase: PhraseConfig = field(default_factory=PhraseConfig)
+    raga: RagaConfig = field(default_factory=RagaConfig)
     tabla: TablaConfig = field(default_factory=TablaConfig)
     monitor: MonitorConfig = field(default_factory=MonitorConfig)
 
@@ -265,6 +281,7 @@ class AppConfig:
         self.trajectory.validate()
         self.harmonium.validate()
         self.phrase.validate()
+        self.raga.validate()
         self.tabla.validate()
         self.monitor.validate()
 
@@ -288,7 +305,7 @@ def load_config(path: Optional[Union[str, Path]] = None) -> AppConfig:
         raw = yaml.safe_load(fh) or {}
     if not isinstance(raw, dict):
         raise ValueError(f"Configuration root must be a mapping, got {type(raw).__name__}")
-    allowed_sections = {"audio", "pitch", "music", "trajectory", "harmonium", "phrase", "tabla", "monitor"}
+    allowed_sections = {"audio", "pitch", "music", "trajectory", "harmonium", "phrase", "raga", "tabla", "monitor"}
     unknown_sections = set(raw.keys()) - allowed_sections
     if unknown_sections:
         raise ValueError(f"Unknown config sections: {sorted(unknown_sections)}")
@@ -299,6 +316,7 @@ def load_config(path: Optional[Union[str, Path]] = None) -> AppConfig:
         trajectory=_merge_dataclass(TrajectoryConfig, raw.get("trajectory")),
         harmonium=_merge_dataclass(HarmoniumConfig, raw.get("harmonium")),
         phrase=_merge_dataclass(PhraseConfig, raw.get("phrase")),
+        raga=_merge_dataclass(RagaConfig, raw.get("raga")),
         tabla=_merge_dataclass(TablaConfig, raw.get("tabla")),
         monitor=_merge_dataclass(MonitorConfig, raw.get("monitor")),
     )

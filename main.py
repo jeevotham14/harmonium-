@@ -48,8 +48,11 @@ from mukhda.renderer import render_full_flow_wav
 from music.ornaments import OrnamentEvent, OrnamentRecognizer
 from music.swara import SwaraMapper, SwaraReading, parse_tonic_spec
 from music.tonic_detector import TonicDetector, TonicEstimate
+from config.pitch_config import AdvancedPitchSettings
 from pitch.base import PitchEstimate
 from pitch.pipeline import VocalPitchPipeline
+from pitch.pitch_detector import UnifiedPitchDetector
+from pitch.pitch_result import format_live_pitch_banner
 from pitch.trajectory import PitchTrajectoryBuffer
 from pitch.yin_detector import YinPitchDetector
 from raga.improviser import ImprovisedPhrase, RagaImproviser
@@ -292,6 +295,23 @@ def build_parser() -> argparse.ArgumentParser:
         type=str,
         default=None,
         help="Render the full Phase 9 flow WAV (Mukhda -> Pause -> Improv -> Tihai -> Sam -> Resumed Mukhda).",
+    )
+    parser.add_argument(
+        "--pitch-monitor",
+        action="store_true",
+        help="Run the clean standalone live multi-octave pitch monitor (65-1000 Hz) with octave correction.",
+    )
+    parser.add_argument(
+        "--pitch-algo",
+        type=str,
+        choices=("yin", "autocorr", "crepe", "auto"),
+        default="yin",
+        help="Pitch backend for --pitch-monitor (default: yin; optional crepe via TorchCREPE).",
+    )
+    parser.add_argument(
+        "--pitch-log",
+        action="store_true",
+        help="Write rotating pitch tracking logs to logs/pitch_tracking.log.",
     )
     return parser
 
@@ -839,6 +859,70 @@ def _resolve_mukhda_profile(cfg: AppConfig, bpm: float = 110.0) -> Optional[Mukh
     return None
 
 
+def run_pitch_monitor(cfg: AppConfig, args: argparse.Namespace) -> int:
+    """Clean Phase 1 standalone live multi-octave pitch detection monitor."""
+    settings = AdvancedPitchSettings(
+        algorithm=args.pitch_algo,  # type: ignore[arg-type]
+        sample_rate=cfg.audio.sample_rate,
+        frame_length=cfg.pitch.frame_size,
+        hop_length=cfg.pitch.hop_size,
+        fmin_hz=cfg.pitch.fmin_hz,
+        fmax_hz=cfg.pitch.fmax_hz,
+        yin_threshold=cfg.pitch.yin_threshold,
+        rms_threshold=cfg.pitch.silence_rms_threshold,
+        confidence_threshold=cfg.pitch.min_confidence,
+        remove_dc=cfg.pitch.remove_dc,
+    )
+    detector = UnifiedPitchDetector(settings=settings, sa_hz=cfg.music.tonic_hz, enable_logging=args.pitch_log)
+    capture = DualAudioCapture(cfg.audio, singer_only=True)
+    pipeline = VocalPitchPipeline(cfg.audio.sample_rate, settings.to_pitch_config(), detector=detector)
+
+    try:
+        capture.start()
+    except Exception as exc:
+        print(f"ERROR opening microphone: {exc}", file=sys.stderr)
+        return 1
+
+    print(
+        f"Live multi-octave pitch monitor started | algo={detector.active_algorithm} | "
+        f"range={settings.fmin_hz:.0f}-{settings.fmax_hz:.0f} Hz | "
+        f"sr={settings.sample_rate} Hz | frame={settings.frame_length} | hop={settings.hop_length} | "
+        f"rms_gate={settings.rms_threshold:.4f} | conf_gate={settings.confidence_threshold:.2f}"
+    )
+    start_t = time.perf_counter()
+    last_draw = 0.0
+    try:
+        while True:
+            elapsed = time.perf_counter() - start_t
+            chunk, ts, _ = capture.singer_buffer.read_all()
+            if chunk.size > 0:
+                pipeline.push_samples(chunk, capture_timestamp=ts)
+            if elapsed - last_draw >= 0.12:
+                res = detector.last_result
+                if res is not None:
+                    print("\n" + format_live_pitch_banner(res), flush=True)
+                last_draw = elapsed
+            if args.duration is not None and elapsed >= args.duration:
+                break
+            time.sleep(0.005)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        capture.stop()
+        lat = pipeline.latency_stats()
+        diag = capture.diagnostics()
+        print("\n--- Pitch Monitor Summary ---")
+        print(
+            f"Frames: {lat.frames_processed} total | {lat.voiced_frames} voiced | "
+            f"DSP avg={lat.dsp_mean_ms:.3f}ms p95={lat.dsp_p95_ms:.3f}ms max={lat.dsp_max_ms:.3f}ms"
+        )
+        print(
+            f"Capture: cb={diag.singer.callback_count} | PA_ovr={diag.singer.status_overflows} | "
+            f"buf_ovr={diag.singer.buffer_stats.overrun_count} | PA_lat={diag.singer.reported_latency_ms:.1f}ms"
+        )
+    return 0
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -1013,6 +1097,9 @@ def main(argv: Optional[list[str]] = None) -> int:
             f"Resumed mukhda: {report.resumed_mukhda_time_s:.3f}s"
         )
         return 0
+
+    if args.pitch_monitor:
+        return run_pitch_monitor(cfg, args)
 
     if args.tabla_wav:
         return run_tabla_replay(cfg, args)

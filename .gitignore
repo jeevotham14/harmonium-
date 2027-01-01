@@ -30,3 +30,7 @@ models/*.onnx
 models/*.ckpt
 models/*.sf2
 models/harmonium_samples/*.wav
+
+# Runtime logs
+logs/*.log
+logs/*.log.*

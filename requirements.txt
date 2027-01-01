@@ -13,4 +13,8 @@ streamlit>=1.32,<2.0
 
 # Optional offline analysis / ML extensions
 librosa>=0.10,<1.0
-# torch>=2.2           # Optional for future neural pitch tracking (torchcrepe)
+# Optional neural pitch tracking (recommended in a Python 3.11 .venv; CUDA optional):
+#   pip install torch --index-url https://download.pytorch.org/whl/cu124   # or CPU wheel
+#   pip install torchcrepe>=0.0.23
+# torch>=2.2
+# torchcrepe>=0.0.23

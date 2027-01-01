@@ -48,6 +48,8 @@ from rhythm.stroke_detector import TablaStrokeDetector
 from rhythm.taal import TAALS
 from rhythm.taal_tracker import TaalTracker
 from rhythm.tabla_monitor import TablaInputMonitor, TablaMonitorSnapshot
+from tihai.generator import TihaiGenerator
+from tihai.renderer import render_tihai_demo_wav
 
 
 def _parse_device_arg(value: Optional[str]):
@@ -221,6 +223,24 @@ def build_parser() -> argparse.ArgumentParser:
         type=str,
         default=None,
         help="Offline replay mode: analyze a tabla recording (.wav/.flac/.mp3) for tempo, strokes, and Sam.",
+    )
+    parser.add_argument(
+        "--render-tihai-demo",
+        type=str,
+        default=None,
+        help="Generate a mathematically Sam-synchronized tihai and render it to WAV with taal clicks.",
+    )
+    parser.add_argument(
+        "--bpm",
+        type=float,
+        default=110.0,
+        help="Tempo (BPM) used for --render-tihai-demo (live mode auto-detects BPM from tabla).",
+    )
+    parser.add_argument(
+        "--start-matra",
+        type=int,
+        default=7,
+        help="Starting matra (1..16) for --render-tihai-demo.",
     )
     return parser
 
@@ -943,6 +963,34 @@ def main(argv: Optional[list[str]] = None) -> int:
             sa_hz=sa_hz,
         )
         print(f"Saved raga improvisation demo WAV to: {out}")
+        return 0
+
+    if args.render_tihai_demo:
+        engine = _create_harmonium_engine(cfg)
+        sa_hz = cfg.music.tonic_hz if cfg.music.tonic_hz is not None else 196.04
+        gen = TihaiGenerator(raga=cfg.raga.name, taal=cfg.taal.name, tuning=cfg.music.tuning)
+        plan = gen.generate(start_matra=args.start_matra, bpm=args.bpm, sa_hz=sa_hz)
+        print(
+            f"Generated {gen.raga.name} tihai in {gen.taal.name} "
+            f"(Sa={sa_hz:.2f} Hz, {args.bpm:.1f} BPM, start matra={plan.start_matra}):"
+        )
+        print(f"  Pattern:    {plan.format_notation()}")
+        print(
+            f"  Timing:     span={plan.span_matras:g} beats ({plan.cycles_spanned} cycle(s)) | "
+            f"palla={plan.palla_duration_matras:g} | dam={plan.dam_matras:g} | "
+            f"subdiv={plan.subdivision}x | Sam at +{plan.total_duration_s:.3f}s"
+        )
+        print(
+            f"  Validation: valid={plan.validation.valid} (score={plan.validation.adherence_score:.2f})"
+        )
+        out = render_tihai_demo_wav(
+            args.render_tihai_demo,
+            plan,
+            engine,
+            sample_rate=cfg.audio.sample_rate,
+            with_taal_clicks=True,
+        )
+        print(f"Saved tihai demo WAV to: {out}")
         return 0
 
     if args.tabla_wav:

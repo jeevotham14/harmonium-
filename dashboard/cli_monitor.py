@@ -18,6 +18,7 @@ from pitch.pipeline import LatencyStats
 from pitch.trajectory import PitchTrajectoryBuffer
 from rhythm.taal_tracker import TaalState, TaalTracker
 from rhythm.tabla_monitor import TablaMonitorSnapshot
+from tihai.scheduler import TihaiSchedulerState
 
 try:
     from rich.panel import Panel
@@ -123,8 +124,9 @@ def build_rich_renderable(
     phrase_state: Optional[PhraseDetectorState] = None,
     perf_state: Optional[PerformanceSnapshot] = None,
     taal_tracker: Optional[TaalTracker] = None,
+    tihai_state: Optional[TihaiSchedulerState] = None,
 ):
-    """Build a flicker-free Rich layout table for Phases 1-7 monitoring."""
+    """Build a flicker-free Rich layout table for Phases 1-8 monitoring."""
     if Table is None or Panel is None or Text is None:
         return format_plain_line(
             elapsed_s, pitch, singer_level, tabla, diag, latency, tonic=tonic, swara=swara
@@ -286,6 +288,29 @@ def build_rich_renderable(
             taal_text.append(taal_tracker.format_matra_grid(), style="cyan")
         table.add_row("Taal & Rhythm", taal_text)
 
+    # Tihai scheduler status (Phase 8)
+    if tihai_state is not None:
+        st_colors = {
+            "IDLE": "dim",
+            "SCHEDULED": "cyan",
+            "PLAYING": "bold magenta",
+            "ADAPTED": "bold yellow",
+            "COMPLETED": "bold green",
+            "CANCELLED": "red",
+        }
+        th_text = Text()
+        th_text.append(f"{tihai_state.status:<10}", style=st_colors.get(tihai_state.status, "white"))
+        if tihai_state.plan is not None:
+            th_text.append(
+                f" | {tihai_state.plan.format_notation()} | "
+                f"{tihai_state.notes_emitted}/{tihai_state.total_notes} notes"
+            )
+            if tihai_state.adapt_count:
+                th_text.append(f" | adapted={tihai_state.adapt_count}")
+            if tihai_state.cancel_reason:
+                th_text.append(f" ({tihai_state.cancel_reason})", style="dim")
+        table.add_row("Tihai Status", th_text)
+
     # Performance-state controller (Phase 5)
     if perf_state is not None:
         s_colors = {
@@ -377,7 +402,7 @@ def build_rich_renderable(
 
     return Panel(
         table,
-        title="AI Hindustani Classical Harmonium Accompanist - Phases 1-7 Monitor",
-        subtitle="Dual capture + F0/Sa/swara + ornaments + phrases + raga + Teentaal + harmonium (Ctrl+C)",
+        title="AI Hindustani Classical Harmonium Accompanist - Phases 1-8 Monitor",
+        subtitle="Dual capture + F0/Sa/swara + ornaments + phrases + raga + Teentaal + tihai + harmonium",
         border_style="cyan",
     )

@@ -108,6 +108,7 @@ class LiveAccompanist:
         # Short rolling melodic context (for direction, shadow lag, and avoiding robotic copying)
         self._recent_cents: deque[tuple[float, float]] = deque(maxlen=40)
         self._recent_swaras: deque[str] = deque(maxlen=16)
+        self._recent_raw_hz: deque[float] = deque(maxlen=6)
         self._swara_hold_start_s: float = 0.0
         self._last_raga_swara: Optional[str] = None
         self._last_raga_hz: float = 0.0
@@ -196,6 +197,7 @@ class LiveAccompanist:
         self.release_all()
         self._recent_cents.clear()
         self._recent_swaras.clear()
+        self._recent_raw_hz.clear()
         self._last_voiced_t = None
         self._last_freq_hz = 0.0
         self._last_raga_hz = 0.0
@@ -306,15 +308,48 @@ class LiveAccompanist:
             return max(opts.items(), key=lambda kv: kv[1])[0]
         return "S"
 
+    def _safe_harmonium_hz(self, freq_hz: float) -> float:
+        """Keep harmonium output in a warm, natural acoustic register (never shrill 700+ Hz squeals!).
+
+        Octave-folds extreme high spikes (`> 460 Hz`) or sub-bass rumble (`< 55 Hz`)
+        into `[65 .. 460 Hz]`, close to our real recorded harmonium bank (`E1..E4`).
+        """
+        hz = float(freq_hz)
+        if hz <= 0.0:
+            return 0.0
+        while hz > 460.0:
+            hz *= 0.5
+        while hz < 55.0:
+            hz *= 2.0
+        return hz
+
+    def _is_feedback_chatter(self, incoming_hz: float) -> bool:
+        """Detect violent alternating octave-jump chatter (classic open-speaker feedback!)."""
+        self._recent_raw_hz.append(incoming_hz)
+        if len(self._recent_raw_hz) < 4:
+            return False
+        vals = list(self._recent_raw_hz)[-4:]
+        # Count jumps larger than 1000 cents (~1 octave) in the last 4 frames
+        big_jumps = sum(
+            1 for a, b in zip(vals, vals[1:])
+            if a > 25.0 and b > 25.0 and abs(1200.0 * math.log2(b / a)) > 1000.0
+        )
+        return big_jumps >= 2
+
     def _is_likely_echo(self, incoming_hz: float) -> bool:
-        if not self.self_echo_guard or self._last_freq_hz <= 25.0:
+        if not self.self_echo_guard:
             return False
-        if not self._cont_active and self._lead_key is None:
-            return False
-        ratio = incoming_hz / self._last_freq_hz
-        # Guard strictly against exact 2x/3x upper harmonic bleed
-        for target_r in (2.0, 3.0):
-            if abs(1200.0 * math.log2(ratio / target_r)) <= 24.0:
+        # Block speaker-to-mic harmonic/whistle bleed from active lead voice
+        if self._last_freq_hz > 25.0 and (self._cont_active or self._lead_key is not None):
+            ratio = incoming_hz / self._last_freq_hz
+            for target_r in (2.0, 3.0):
+                if abs(1200.0 * math.log2(ratio / target_r)) <= 24.0:
+                    return True
+        # Also block shrill high harmonics (> 520 Hz) bleeding off the active drone
+        if self._drone_hz > 25.0 and incoming_hz > 520.0:
+            ratio_d = incoming_hz / self._drone_hz
+            nearest_h = round(ratio_d)
+            if 4 <= nearest_h <= 10 and abs(1200.0 * math.log2(ratio_d / nearest_h)) <= 30.0:
                 return True
         return False
 
@@ -362,6 +397,12 @@ class LiveAccompanist:
                 self._last_voiced_t = now_s
                 return self._last_status
 
+            if self._is_feedback_chatter(point.smoothed_f0_hz):
+                # Mute melodic voice briefly rather than shrieking on speaker-to-mic feedback!
+                self.release_melodic_voices()
+                self._last_status = self._make_status("idle", point.display_symbol, 0.0, taal_accent, "feedback_suppressed")
+                return self._last_status
+
             self._last_voiced_t = now_s
             self._ensure_drone(use_sa, taal_accent)
 
@@ -381,7 +422,7 @@ class LiveAccompanist:
                 self._release_support()
 
                 vel = self._expressive_velocity(point, taal_mul, base_level=0.78)
-                freq_hz = point.smoothed_f0_hz
+                freq_hz = self._safe_harmonium_hz(point.smoothed_f0_hz)
                 # Gentle anti-glitch guard against impossible single-hop leaps (> 900c)
                 if self._cont_active and self._last_freq_hz > 25.0:
                     jump_c = 1200.0 * math.log2(freq_hz / self._last_freq_hz)
@@ -422,13 +463,14 @@ class LiveAccompanist:
             hold_dur = now_s - self._swara_hold_start_s
 
             if fast_glide:
-                # Follow authentic meend / gamak / kan smoothly without stepping!
+                # Follow authentic meend / gamak / kan smoothly without stepping or shrieking!
                 if self._lead_key is not None:
                     self.engine.note_off(self._lead_key)
                     self._lead_key = None
-                self._last_freq_hz = point.smoothed_f0_hz
+                safe_hz = self._safe_harmonium_hz(point.smoothed_f0_hz)
+                self._last_freq_hz = safe_hz
                 self._cont_active = True
-                self.engine.set_continuous_pitch(point.smoothed_f0_hz, gate=True, velocity=vel * 0.90)
+                self.engine.set_continuous_pitch(safe_hz, gate=True, velocity=vel * 0.90)
                 action = "ornament_shadow"
             else:
                 # Blend naturally near the singer's raga swara (keeps organic microtonal breath
@@ -436,7 +478,7 @@ class LiveAccompanist:
                 if self._cont_active:
                     self.engine.set_continuous_pitch(self._last_freq_hz or raga_hz, gate=False)
                     self._cont_active = False
-                blend_hz = (
+                blend_hz = self._safe_harmonium_hz(
                     point.smoothed_f0_hz
                     if in_tune_deviation <= 32.0
                     else (0.65 * raga_hz + 0.35 * point.smoothed_f0_hz)

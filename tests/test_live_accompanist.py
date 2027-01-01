@@ -179,3 +179,20 @@ def test_realtime_worker_thread_concurrent_and_ui_isolated() -> None:
     finally:
         worker.stop(stop_hardware=False)
     assert not worker.running
+
+
+def test_feedback_chatter_suppression_and_anti_squeal_register() -> None:
+    """Alternating speaker-to-mic jumps (98 Hz <-> 712 Hz) must mute instead of shrieking."""
+    eng = HarmoniumEngine(sample_rate=44100, volume=0.6)
+    acc = LiveAccompanist(eng, mode="intelligent_accompaniment", raga="yaman", tonic_hz=196.04, onset_confirm_frames=1)
+
+    statuses = []
+    for i, hz in enumerate([98.0, 712.0, 98.0, 712.0, 98.0, 712.0]):
+        statuses.append(acc.update(_pt(i * 0.02, hz, vel_c_s=0.0)))
+    assert any(s.action == "feedback_suppressed" for s in statuses)
+    assert statuses[-1].lead_note_hz == 0.0
+
+    # A single steady very high note folds safely into the natural harmonium register (<= 460 Hz)
+    acc.reset()
+    st_hi = acc.update(_pt(0.0, 712.0, vel_c_s=0.0))
+    assert 300.0 <= st_hi.lead_note_hz <= 460.0

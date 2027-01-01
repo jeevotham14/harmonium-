@@ -173,10 +173,10 @@ class HarmoniumConfig:
             raise ValueError(
                 f"harmonium.mode must be 'hybrid', 'continuous', or 'keyboard', got {self.mode!r}"
             )
-        if self.accompaniment_mode not in {"melody_following", "intelligent_accompaniment"}:
+        if self.accompaniment_mode not in {"melody_following", "intelligent_accompaniment", "real_keys"}:
             raise ValueError(
-                "harmonium.accompaniment_mode must be 'melody_following' or "
-                f"'intelligent_accompaniment', got {self.accompaniment_mode!r}"
+                "harmonium.accompaniment_mode must be 'melody_following', "
+                f"'intelligent_accompaniment', or 'real_keys', got {self.accompaniment_mode!r}"
             )
         valid_regs = {"bass", "male", "female", "coupled_bm", "coupled_mf", "coupled_all"}
         if self.register not in valid_regs:

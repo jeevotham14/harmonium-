@@ -196,3 +196,40 @@ def test_feedback_chatter_suppression_and_anti_squeal_register() -> None:
     acc.reset()
     st_hi = acc.update(_pt(0.0, 712.0, vel_c_s=0.0))
     assert 300.0 <= st_hi.lead_note_hz <= 460.0
+
+
+def test_real_keys_mode_uses_unmodified_discrete_real_samples() -> None:
+    """Mode C (`real_keys`) must emit separate unmodified key hits inside E1..E4 with zero wobble."""
+    calls: list[tuple[str, int | None, float | None]] = []
+
+    class _SpyEngine:
+        def note_on(self, midi_note: int, velocity: float = 0.8, freq_hz_override=None) -> None:
+            calls.append(("on", midi_note, freq_hz_override))
+
+        def note_off(self, midi_note: int) -> None:
+            calls.append(("off", midi_note, None))
+
+        def set_continuous_pitch(self, freq_hz: float, gate: bool, velocity: float = 0.8) -> None:
+            if gate:
+                calls.append(("cont_on", None, freq_hz))
+
+        def set_bellows(self, pressure: float) -> None:
+            pass
+
+    spy = _SpyEngine()
+    acc = LiveAccompanist(spy, mode="real_keys", raga="yaman", enable_drone=False, onset_confirm_frames=1)
+
+    # Sing C3 with mild vibrato (±18c) -> must press C3 (MIDI 48) ONCE, freq_hz_override=None, no chatter!
+    for i in range(6):
+        hz = 130.81 * (2.0 ** ((15.0 * math.sin(i)) / 1200.0))
+        st = acc.update(_pt(i * 0.03, hz))
+        assert st.action == "real_key_pressed"
+
+    # Sing G3 (196.0 Hz, MIDI 55) after hold -> clean note_off(48), note_on(55, override=None)
+    acc.update(_pt(0.25, 196.0))
+    # Sing high A4 (440 Hz, above E4=64) -> octave-folds into A3 (MIDI 57, real recorded WAV!)
+    acc.update(_pt(0.45, 440.0))
+
+    assert not any(c[0] == "cont_on" for c in calls), "real_keys must never wobble via continuous pitch!"
+    note_ons = [(m, ov) for kind, m, ov in calls if kind == "on"]
+    assert note_ons == [(48, None), (55, None), (57, None)]

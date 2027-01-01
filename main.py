@@ -169,9 +169,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--accompaniment-mode",
         type=str,
-        choices=("melody_following", "intelligent_accompaniment"),
+        choices=("real_keys", "melody_following", "intelligent_accompaniment"),
         default=None,
-        help="Live simultaneous mode: 'intelligent_accompaniment' (sathi, default) or 'melody_following'.",
+        help="Live mode: 'real_keys' (pure separate real WAV keys like demos), 'intelligent_accompaniment' (sathi), or 'melody_following'.",
     )
     parser.add_argument(
         "--no-drone",

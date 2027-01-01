@@ -400,7 +400,11 @@ def build_rich_renderable(
 
     # Harmonium output status
     if live_accomp is not None:
-        m_lbl = "MELODY FOLLOW" if live_accomp.mode == "melody_following" else "LIVE SATHI   "
+        m_lbl = (
+            "REAL KEYS    "
+            if live_accomp.mode == "real_keys"
+            else ("MELODY FOLLOW" if live_accomp.mode == "melody_following" else "LIVE SATHI   ")
+        )
         a_style = "bold green" if live_accomp.active else "dim"
         la_text = Text()
         la_text.append(f"{m_lbl} ", style=a_style)

@@ -38,7 +38,7 @@ from raga.raga_definition import (
 )
 from rhythm.taal_tracker import TaalState
 
-AccompanimentMode = Literal["melody_following", "intelligent_accompaniment"]
+AccompanimentMode = Literal["melody_following", "intelligent_accompaniment", "real_keys"]
 
 
 @dataclass(frozen=True)
@@ -72,10 +72,10 @@ class LiveAccompanist:
         volume_scale: float = 0.90,
         support_delay_s: float = 0.055,
     ) -> None:
-        if mode not in ("melody_following", "intelligent_accompaniment"):
+        if mode not in ("melody_following", "intelligent_accompaniment", "real_keys"):
             raise ValueError(
                 f"Unsupported accompaniment mode {mode!r}; expected "
-                "'melody_following' or 'intelligent_accompaniment'."
+                "'melody_following', 'intelligent_accompaniment', or 'real_keys'."
             )
         self.engine = engine
         self.mode: AccompanimentMode = mode
@@ -98,6 +98,7 @@ class LiveAccompanist:
         self._last_voiced_t: Optional[float] = None
         self._last_freq_hz = 0.0
         self._lead_key: Optional[int] = None
+        self._lead_key_since_s: float = 0.0
         self._support_key: Optional[int] = None
         self._support_swara: Optional[str] = None
         self._support_since_s: float = 0.0
@@ -125,7 +126,7 @@ class LiveAccompanist:
         return self._enabled
 
     def set_mode(self, mode: AccompanimentMode) -> None:
-        if mode not in ("melody_following", "intelligent_accompaniment"):
+        if mode not in ("melody_following", "intelligent_accompaniment", "real_keys"):
             raise ValueError(f"Unsupported accompaniment mode: {mode!r}")
         if mode != self.mode:
             self.release_melodic_voices()
@@ -413,6 +414,49 @@ class LiveAccompanist:
             )
             self._recent_cents.append((now_s, cents_from_sa))
             direction = self._melodic_direction(now_s)
+
+            # ---- MODE C: REAL HARMONIUM KEYS (1:1 unmodified real WAV samples, zero pitch wobble!) ----
+            if self.mode == "real_keys":
+                if self._cont_active:
+                    self.engine.set_continuous_pitch(self._last_freq_hz, gate=False)
+                    self._cont_active = False
+                self._release_support()
+
+                safe_hz = self._safe_harmonium_hz(point.smoothed_f0_hz)
+                target_midi = int(round(69.0 + 12.0 * math.log2(max(safe_hz, 25.0) / 440.0)))
+                # Clamp cleanly to real recorded E1 (28) .. E4 (64) range when known (octave-fold above E4!)
+                while target_midi > 64:
+                    target_midi -= 12
+                while target_midi < 28:
+                    target_midi += 12
+                key_hz = 440.0 * (2.0 ** ((target_midi - 69.0) / 12.0))
+
+                # Boundary hysteresis + minimum hold prevent vibrato chatter between adjacent keys
+                switch_ok = False
+                if self._lead_key is None:
+                    switch_ok = True
+                elif target_midi != self._lead_key:
+                    held_s = now_s - self._lead_key_since_s
+                    if held_s >= 0.095:
+                        prev_hz = 440.0 * (2.0 ** ((self._lead_key - 69.0) / 12.0))
+                        dist_prev = abs(1200.0 * math.log2(max(safe_hz, 25.0) / prev_hz))
+                        if dist_prev >= 68.0:  # Clear move past midpoint + 18c deadband
+                            switch_ok = True
+
+                if switch_ok:
+                    if self._lead_key is not None:
+                        self.engine.note_off(self._lead_key)
+                    vel = self._expressive_velocity(point, taal_mul, base_level=0.80)
+                    # Pass freq_hz_override=None so SampledHarmonium plays native 1.000x real key WAV!
+                    self.engine.note_on(target_midi, velocity=vel, freq_hz_override=None)
+                    self._lead_key = target_midi
+                    self._lead_key_since_s = now_s
+                    self._last_freq_hz = key_hz
+
+                self._last_status = self._make_status(
+                    direction, point.display_symbol, self._last_freq_hz, taal_accent, "real_key_pressed"
+                )
+                return self._last_status
 
             # ---- MODE A: MELODY FOLLOWING (continuous, unquantized, zero autotune) ----
             if self.mode == "melody_following":

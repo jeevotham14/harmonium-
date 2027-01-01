@@ -121,12 +121,12 @@ reg_fmin, reg_fmax = VOCAL_REGISTERS[reg_label]
 
 accomp_mode = st.sidebar.selectbox(
     "5. Select Performance Mode",
-    options=["intelligent_accompaniment", "melody_following"],
+    options=["real_keys", "intelligent_accompaniment", "melody_following"],
     index=0,
     format_func=lambda m: (
-        "Intelligent Accompaniment (Sathi)"
-        if m == "intelligent_accompaniment"
-        else "Melody Following (Continuous)"
+        "Real Harmonium Keys (Pure Separate Samples)"
+        if m == "real_keys"
+        else ("Intelligent Accompaniment (Sathi)" if m == "intelligent_accompaniment" else "Melody Following (Continuous)")
     ),
 )
 

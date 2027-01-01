@@ -34,3 +34,4 @@ models/harmonium_samples/*.wav
 # Runtime logs
 logs/*.log
 logs/*.log.*
+config/sa_calibration.json

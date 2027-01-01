@@ -55,6 +55,14 @@ from pitch.pitch_detector import UnifiedPitchDetector
 from pitch.pitch_result import format_live_pitch_banner
 from pitch.trajectory import PitchTrajectoryBuffer
 from pitch.yin_detector import YinPitchDetector
+from swara import (
+    DEFAULT_SA_CONFIG_PATH,
+    HindustaniSwaraMapper,
+    SaCalibrator,
+    SwaraConfig,
+    SwaraTracker,
+    format_live_swara_line,
+)
 from raga.improviser import ImprovisedPhrase, RagaImproviser
 from raga.player import render_raga_demo_wav
 from raga.raga_definition import RAGAS, get_raga
@@ -312,6 +320,34 @@ def build_parser() -> argparse.ArgumentParser:
         "--pitch-log",
         action="store_true",
         help="Write rotating pitch tracking logs to logs/pitch_tracking.log.",
+    )
+    parser.add_argument(
+        "--swara-monitor",
+        action="store_true",
+        help="Run the Phase 2 live Hindustani swara & saptak monitor relative to your calibrated Sa.",
+    )
+    parser.add_argument(
+        "--calibrate-sa",
+        action="store_true",
+        help="With --swara-monitor: guide a 3-second Sa calibration before starting live swara tracking.",
+    )
+    parser.add_argument(
+        "--sa-profile",
+        type=str,
+        default=None,
+        help=f"Path to a saved Sa calibration JSON (default: {DEFAULT_SA_CONFIG_PATH}).",
+    )
+    parser.add_argument(
+        "--save-sa",
+        action="store_true",
+        help="Save the calibrated or --tonic Sa frequency to the Sa profile JSON.",
+    )
+    parser.add_argument(
+        "--swara-tuning",
+        type=str,
+        choices=("equal", "just"),
+        default="equal",
+        help="Tuning reference for --swara-monitor: 'equal' (12-TET, default) or 'just'.",
     )
     return parser
 
@@ -923,6 +959,119 @@ def run_pitch_monitor(cfg: AppConfig, args: argparse.Namespace) -> int:
     return 0
 
 
+def run_swara_monitor(cfg: AppConfig, args: argparse.Namespace) -> int:
+    """Phase 2 live pipeline: Mic -> Pitch -> Sa Calibration -> Swara -> Saptak -> Tracker -> Display."""
+    settings = AdvancedPitchSettings(
+        algorithm=args.pitch_algo,  # type: ignore[arg-type]
+        sample_rate=cfg.audio.sample_rate,
+        frame_length=cfg.pitch.frame_size,
+        hop_length=cfg.pitch.hop_size,
+        fmin_hz=cfg.pitch.fmin_hz,
+        fmax_hz=cfg.pitch.fmax_hz,
+        yin_threshold=cfg.pitch.yin_threshold,
+        rms_threshold=cfg.pitch.silence_rms_threshold,
+        confidence_threshold=cfg.pitch.min_confidence,
+        remove_dc=cfg.pitch.remove_dc,
+    )
+    sa_path = Path(args.sa_profile) if args.sa_profile else Path(DEFAULT_SA_CONFIG_PATH)
+    swara_cfg = SwaraConfig(tuning=args.swara_tuning, cal_file=str(sa_path))  # type: ignore[arg-type]
+    calibrator = SaCalibrator(swara_cfg)
+
+    detector = UnifiedPitchDetector(settings=settings, sa_hz=cfg.music.tonic_hz, enable_logging=args.pitch_log)
+    capture = DualAudioCapture(cfg.audio, singer_only=True)
+    pipeline = VocalPitchPipeline(cfg.audio.sample_rate, settings.to_pitch_config(), detector=detector)
+
+    try:
+        capture.start()
+    except Exception as exc:
+        print(f"ERROR opening microphone: {exc}", file=sys.stderr)
+        return 1
+
+    sa_hz: Optional[float] = None
+    try:
+        if cfg.music.tonic_hz is not None:
+            cal = calibrator.set_manual(cfg.music.tonic_hz)
+            sa_hz = cal.sa_hz
+            print(f"[Sa] {cal.reason}")
+            if args.save_sa:
+                saved = calibrator.save(sa_path)
+                print(f"[Sa] Saved to {saved}")
+        elif args.calibrate_sa:
+            print("Please sing and hold your preferred Sa steadily for 3 seconds...")
+            cal_start = time.perf_counter()
+            while time.perf_counter() - cal_start < 3.0:
+                chunk, ts, _ = capture.singer_buffer.read_all()
+                if chunk.size > 0:
+                    pipeline.push_samples(chunk, capture_timestamp=ts)
+                    last_r = detector.last_result
+                    if last_r is not None:
+                        calibrator.add_frame(last_r.frequency_hz, last_r.confidence, last_r.is_voiced)
+                time.sleep(0.005)
+            cal = calibrator.finalize()
+            print(f"[Sa] {cal.reason}")
+            if cal.accepted and cal.sa_hz is not None:
+                sa_hz = cal.sa_hz
+                if args.save_sa:
+                    saved = calibrator.save(sa_path)
+                    print(f"[Sa] Saved to {saved}")
+            else:
+                print("[Sa] Calibration not stable enough. Pass --tonic <Hz|Note> or retry --calibrate-sa.")
+                return 1
+        elif sa_path.exists():
+            cal = calibrator.load(sa_path)
+            sa_hz = cal.sa_hz
+            print(f"[Sa] {cal.reason}")
+        else:
+            print("[Sa] No saved Sa calibration found; using default 261.63 Hz (C4). Use --calibrate-sa or --tonic to set yours.")
+            sa_hz = calibrator.set_manual(261.63).sa_hz
+
+        assert sa_hz is not None
+        detector.sa_hz = sa_hz
+        mapper = HindustaniSwaraMapper(swara_cfg)
+        tracker = SwaraTracker(sa_hz=sa_hz, config=swara_cfg, mapper=mapper)
+
+        print(
+            f"Live Hindustani swara monitor started | Sa={sa_hz:.2f} Hz | tuning={swara_cfg.tuning} | "
+            f"algo={detector.active_algorithm} | sr={settings.sample_rate} Hz | "
+            f"rms_gate={settings.rms_threshold:.4f}"
+        )
+        start_t = time.perf_counter()
+        last_draw = 0.0
+        voiced_swara_frames = 0
+        total_swara_frames = 0
+        while True:
+            elapsed = time.perf_counter() - start_t
+            chunk, ts, _ = capture.singer_buffer.read_all()
+            if chunk.size > 0:
+                ests = pipeline.push_samples(chunk, capture_timestamp=ts)
+                for _ in ests:
+                    p_res = detector.last_result
+                    if p_res is not None:
+                        s_res = tracker.update_from_pitch_result(p_res)
+                        total_swara_frames += 1
+                        if s_res.is_voiced:
+                            voiced_swara_frames += 1
+            if elapsed - last_draw >= 0.12 and tracker.last_result is not None:
+                print(format_live_swara_line(tracker.last_result), flush=True)
+                last_draw = elapsed
+            if args.duration is not None and elapsed >= args.duration:
+                break
+            time.sleep(0.005)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        capture.stop()
+        lat = pipeline.latency_stats()
+        diag = capture.diagnostics()
+        print("\n--- Swara Monitor Summary ---")
+        print(
+            f"Frames: {lat.frames_processed} pitch ({lat.voiced_frames} voiced) | "
+            f"DSP avg={lat.dsp_mean_ms:.3f}ms p95={lat.dsp_p95_ms:.3f}ms | "
+            f"PA_ovr={diag.singer.status_overflows} buf_ovr={diag.singer.buffer_stats.overrun_count}"
+        )
+    return 0
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -1097,6 +1246,9 @@ def main(argv: Optional[list[str]] = None) -> int:
             f"Resumed mukhda: {report.resumed_mukhda_time_s:.3f}s"
         )
         return 0
+
+    if args.swara_monitor:
+        return run_swara_monitor(cfg, args)
 
     if args.pitch_monitor:
         return run_pitch_monitor(cfg, args)

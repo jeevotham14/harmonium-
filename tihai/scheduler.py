@@ -135,35 +135,61 @@ class TihaiScheduler:
         # Anchor remaining notes proportionally so the final note hits the EXACT live Sam!
         old_target = self._target_sam_time_s
         if live_target_sam_time_s is not None and live_target_sam_time_s > now_s:
-            new_target = float(live_target_sam_time_s)
+            cand_target = float(live_target_sam_time_s)
+            # Ignore abrupt cycle-wrap jump when we are within 0.25s of landing on the current Sam
+            if (
+                old_target is not None
+                and (old_target - now_s) <= 0.25
+                and (cand_target - old_target) > 1.0
+            ):
+                return False
+            new_target = cand_target
         else:
             # Extrapolate remaining beats at the new BPM from current elapsed beat position
             elapsed_beats = (now_s - self._start_time_s) * (self._current_bpm / 60.0)
             rem_beats = max(0.0, self._plan.span_matras - elapsed_beats)
             new_target = now_s + rem_beats * (60.0 / new_bpm)
 
+        # Skip redundant micro-adjustments when BPM and Sam target haven't meaningfully shifted
+        if (
+            old_target is not None
+            and abs(new_bpm - self._current_bpm) < self.adapt_bpm_threshold
+            and abs(new_target - old_target) < 0.020
+        ):
+            return False
+
         # Compute updated beat duration for remaining events
         if self._next_idx < len(self._schedule) and old_target is not None:
             first_rem_beat = self._plan.notes[self._next_idx].beat_offset
-            rem_beat_span = max(self._plan.span_matras - first_rem_beat, 1e-6)
-            first_rem_time = self._schedule[self._next_idx].onset_s
-            # If the next note is already due or close, anchor from max(now_s, first_rem_time)
-            anchor_time = max(now_s, min(first_rem_time, new_target))
-            new_beat_s = (new_target - anchor_time) / rem_beat_span
-            if new_beat_s <= 0.02:
-                self.cancel("missed_sam_window")
-                return False
-            for idx in range(self._next_idx, len(self._schedule)):
-                n = self._plan.notes[idx]
-                onset_s = anchor_time + (n.beat_offset - first_rem_beat) * new_beat_s
-                dur_s = n.duration_matras * new_beat_s
-                self._schedule[idx] = ScheduledTihaiEvent(
-                    note=n,
-                    onset_s=onset_s,
-                    duration_s=dur_s,
-                    is_final_sam=n.is_final_sam,
+            rem_beat_span = self._plan.span_matras - first_rem_beat
+            if rem_beat_span < 1e-3:
+                # Only the final Sam note remains — snap its onset directly without dividing by 0
+                ev_last = self._schedule[self._next_idx]
+                self._schedule[self._next_idx] = ScheduledTihaiEvent(
+                    note=ev_last.note,
+                    onset_s=new_target,
+                    duration_s=ev_last.duration_s,
+                    is_final_sam=ev_last.is_final_sam,
                 )
-            self._target_sam_time_s = self._schedule[-1].onset_s
+                self._target_sam_time_s = new_target
+            else:
+                first_rem_time = self._schedule[self._next_idx].onset_s
+                anchor_time = max(now_s, min(first_rem_time, new_target))
+                new_beat_s = (new_target - anchor_time) / rem_beat_span
+                if new_beat_s <= 0.02:
+                    self.cancel("missed_sam_window")
+                    return False
+                for idx in range(self._next_idx, len(self._schedule)):
+                    n = self._plan.notes[idx]
+                    onset_s = anchor_time + (n.beat_offset - first_rem_beat) * new_beat_s
+                    dur_s = n.duration_matras * new_beat_s
+                    self._schedule[idx] = ScheduledTihaiEvent(
+                        note=n,
+                        onset_s=onset_s,
+                        duration_s=dur_s,
+                        is_final_sam=n.is_final_sam,
+                    )
+                self._target_sam_time_s = self._schedule[-1].onset_s
         else:
             self._target_sam_time_s = new_target
 

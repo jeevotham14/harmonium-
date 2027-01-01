@@ -84,6 +84,14 @@ taal:
   onset_multiplier: 2.4         # Adaptive spectral-flux onset sensitivity
   bass_ratio_threshold: 0.38    # Bayan (bass) vs Dayan (dry khali) stroke threshold
 
+mukhda:
+  notation: null                # Optional manual mukhda e.g. ".N R G R S"
+  profile_path: null            # Optional JSON path to a saved/learned MukhdaProfile
+  match_threshold: 0.68         # Combined DTW + swara similarity threshold
+  adapt_threshold: 0.80         # Confidence required to gently adapt to singer variations
+  adapt_rate: 0.15              # Blend rate for template adaptation [0.0 .. 0.5]
+  reentry_confirm_s: 0.035      # Voiced confirmation before cutting AI playback
+
 tabla:
   frame_size: 512           # Samples (~11.6 ms energy window)
   clip_threshold: 0.98      # Linear amplitude threshold for clipping alert

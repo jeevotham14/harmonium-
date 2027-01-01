@@ -34,6 +34,15 @@ from harmonium.follower import HarmoniumFollower
 from harmonium.output import HarmoniumAudioOutput, render_demo_wav
 from harmonium.registers import REGISTERS
 from harmonium.synth import HarmoniumEngine
+from mukhda.coordinator import CoordinatorSnapshot, PerformanceCoordinator
+from mukhda.profile import (
+    MukhdaProfile,
+    analyze_mukhda_structure,
+    learn_mukhda_from_wav,
+    load_mukhda,
+    save_mukhda,
+)
+from mukhda.renderer import render_full_flow_wav
 from music.ornaments import OrnamentEvent, OrnamentRecognizer
 from music.swara import SwaraMapper, SwaraReading, parse_tonic_spec
 from music.tonic_detector import TonicDetector, TonicEstimate
@@ -242,6 +251,36 @@ def build_parser() -> argparse.ArgumentParser:
         default=7,
         help="Starting matra (1..16) for --render-tihai-demo.",
     )
+    parser.add_argument(
+        "--mukhda",
+        type=str,
+        default=None,
+        help="Manual mukhda swara notation (e.g. '.N R G R S').",
+    )
+    parser.add_argument(
+        "--mukhda-file",
+        type=str,
+        default=None,
+        help="Path to a saved MukhdaProfile JSON file.",
+    )
+    parser.add_argument(
+        "--learn-mukhda-wav",
+        type=str,
+        default=None,
+        help="Learn a mukhda profile from a vocal recording (.wav/.flac/.mp3), analyze it, and optionally save.",
+    )
+    parser.add_argument(
+        "--save-mukhda",
+        type=str,
+        default=None,
+        help="Save the learned or manual mukhda profile to this JSON path.",
+    )
+    parser.add_argument(
+        "--render-full-flow-demo",
+        type=str,
+        default=None,
+        help="Render the full Phase 9 flow WAV (Mukhda -> Pause -> Improv -> Tihai -> Sam -> Resumed Mukhda).",
+    )
     return parser
 
 
@@ -288,6 +327,10 @@ def apply_overrides(cfg: AppConfig, args: argparse.Namespace) -> AppConfig:
         cfg.raga.name = args.raga
     if args.taal is not None:
         cfg.taal.name = args.taal
+    if args.mukhda is not None:
+        cfg.mukhda.notation = args.mukhda
+    if args.mukhda_file is not None:
+        cfg.mukhda.profile_path = args.mukhda_file
     cfg.validate()
     return cfg
 
@@ -633,7 +676,21 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
         hop_seconds=hop_s,
     )
     perf_controller = PerformanceStateController(phrase_detector=phrase_detector)
+    initial_mukhda: Optional[MukhdaProfile] = _resolve_mukhda_profile(cfg)
+    coordinator = PerformanceCoordinator(
+        raga_key=cfg.raga.name,
+        taal_key=cfg.taal.name,
+        tuning=cfg.music.tuning,
+        mukhda=initial_mukhda,
+        fallback_bpm=cfg.taal.initial_bpm or 110.0,
+        seed=cfg.raga.seed,
+        reentry_confirm_s=cfg.mukhda.reentry_confirm_s,
+    )
+    coordinator.recognizer.match_threshold = cfg.mukhda.match_threshold
+    coordinator.recognizer.adapt_threshold = cfg.mukhda.adapt_threshold
+    coordinator.recognizer.adapt_rate = cfg.mukhda.adapt_rate
     latest_perf_snap: Optional[PerformanceSnapshot] = None
+    latest_mukhda_snap: Optional[CoordinatorSnapshot] = None
     detected_ornaments: list[OrnamentEvent] = []
     frame_idx = 0
 
@@ -730,7 +787,7 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
     latest_swara: Optional[SwaraReading] = None
 
     def _poll_once(elapsed_s: float) -> None:
-        nonlocal latest_pitch, latest_singer_level, latest_tabla, latest_tonic, latest_swara, latest_perf_snap, frame_idx
+        nonlocal latest_pitch, latest_singer_level, latest_tabla, latest_tonic, latest_swara, latest_perf_snap, latest_mukhda_snap, frame_idx
 
         singer_chunk, singer_ts, _ = capture.singer_buffer.read_all()
         if singer_chunk.size > 0:
@@ -756,6 +813,18 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
                     if new_orns:
                         detected_ornaments.extend(new_orns)
                     latest_perf_snap, _ = perf_controller.update(pt, new_orns)
+                    taal_snap = taal_tracker.current if not capture.singer_only else None
+                    # Pass harmonium engine only when live playback is explicitly enabled;
+                    # coordinator silences AI playback strictly when exiting improv/tihai.
+                    active_engine = harmonium_engine if (harmonium_engine is not None and cfg.harmonium.enabled) else None
+                    latest_mukhda_snap, _ = coordinator.update(
+                        sample_ts,
+                        pt,
+                        perf_snap=latest_perf_snap,
+                        taal_state=taal_snap,
+                        sa_hz=latest_tonic.sa_hz,
+                        engine=active_engine,
+                    )
                     orn_label = new_orns[-1].kind if new_orns else ""
                     if est.voiced and latest_tonic.sa_hz is not None:
                         latest_swara = swara_mapper.map_frequency(pt.smoothed_f0_hz, latest_tonic.sa_hz)
@@ -821,6 +890,8 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
                                 output_diag=harmonium_output.diagnostics() if harmonium_output else None,
                                 perf_state=latest_perf_snap,
                                 taal_tracker=taal_tracker if not capture.singer_only else None,
+                                tihai_state=coordinator.tihai_scheduler.state,
+                                mukhda_state=latest_mukhda_snap,
                             )
                         )
                         last_display = elapsed
@@ -887,6 +958,21 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
             )
             print(f"Saved trajectory plot to: {out}")
     return 0
+
+
+def _resolve_mukhda_profile(cfg: AppConfig, bpm: float = 110.0) -> Optional[MukhdaProfile]:
+    if cfg.mukhda.profile_path:
+        return load_mukhda(cfg.mukhda.profile_path)
+    if cfg.mukhda.notation:
+        return MukhdaProfile.from_notation(
+            cfg.mukhda.notation,
+            raga_key=cfg.raga.name,
+            taal_key=cfg.taal.name,
+            tuning=cfg.music.tuning,
+            bpm=bpm,
+            sa_hz=cfg.music.tonic_hz,
+        )
+    return None
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -991,6 +1077,77 @@ def main(argv: Optional[list[str]] = None) -> int:
             with_taal_clicks=True,
         )
         print(f"Saved tihai demo WAV to: {out}")
+        return 0
+
+    if args.learn_mukhda_wav:
+        profile = learn_mukhda_from_wav(
+            args.learn_mukhda_wav,
+            cfg,
+            raga_key=cfg.raga.name,
+            taal_key=cfg.taal.name,
+            bpm=args.bpm,
+        )
+        struct = analyze_mukhda_structure(profile, taal_key=cfg.taal.name)
+        print(f"Learned mukhda from: {args.learn_mukhda_wav}")
+        print(f"  Swaras:      {' '.join(profile.swara_sequence)} (Sam={struct.sam_swara}, idx={struct.sam_index})")
+        print(
+            f"  Melodic:     range={struct.melodic_range_cents:.0f}c | "
+            f"direction={struct.contour_direction} | dominant={struct.dominant_swara}"
+        )
+        print(
+            f"  Rhythmic:    duration={struct.total_duration_s:.2f}s | "
+            f"pickup={struct.pickup_matras:.2f} beats | "
+            f"expected_start_matra={struct.expected_start_matra} | "
+            f"density={struct.notes_per_second:.2f} notes/s"
+        )
+        if args.save_mukhda:
+            saved = save_mukhda(profile, args.save_mukhda)
+            print(f"  Saved JSON:  {saved}")
+        return 0
+
+    if args.render_full_flow_demo:
+        profile = _resolve_mukhda_profile(cfg, bpm=args.bpm)
+        if profile is None:
+            default_notation = {
+                "yaman": ".N R G R S",
+                "bhairav": "G m r S",
+                "bhupali": "P G R S",
+            }.get(cfg.raga.name, ".N R G R S")
+            profile = MukhdaProfile.from_notation(
+                default_notation,
+                raga_key=cfg.raga.name,
+                taal_key=cfg.taal.name,
+                tuning=cfg.music.tuning,
+                bpm=args.bpm,
+                sa_hz=cfg.music.tonic_hz if cfg.music.tonic_hz is not None else 196.04,
+            )
+        if args.save_mukhda:
+            save_mukhda(profile, args.save_mukhda)
+        engine = _create_harmonium_engine(cfg)
+        sa_hz = cfg.music.tonic_hz if cfg.music.tonic_hz is not None else 196.04
+        report = render_full_flow_wav(
+            args.render_full_flow_demo,
+            profile,
+            engine,
+            bpm=args.bpm,
+            sa_hz=sa_hz,
+            sample_rate=cfg.audio.sample_rate,
+            tuning=cfg.music.tuning,
+            with_taal_clicks=True,
+            seed=cfg.raga.seed if cfg.raga.seed is not None else 42,
+        )
+        print(
+            f"Rendered full Phase 9 flow WAV: {report.output_path} "
+            f"({report.total_duration_s:.2f}s, {report.raga_key}/{report.taal_key}, "
+            f"Sa={report.sa_hz:.2f} Hz, {report.bpm:.1f} BPM)"
+        )
+        print(f"  Mukhda:         {report.mukhda_notation}")
+        print(f"  Improvisation:  {report.improv_notation}")
+        print(f"  Tihai:          {report.tihai_notation}")
+        print(
+            f"  Sam landing:    {report.sam_time_s:.3f}s | "
+            f"Resumed mukhda: {report.resumed_mukhda_time_s:.3f}s"
+        )
         return 0
 
     if args.tabla_wav:

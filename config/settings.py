@@ -253,6 +253,26 @@ class TaalConfig:
 
 
 @dataclass
+class MukhdaConfig:
+    notation: Optional[str] = None
+    profile_path: Optional[str] = None
+    match_threshold: float = 0.68
+    adapt_threshold: float = 0.80
+    adapt_rate: float = 0.15
+    reentry_confirm_s: float = 0.035
+
+    def validate(self) -> None:
+        if not (0.2 <= self.match_threshold <= 0.99):
+            raise ValueError("mukhda.match_threshold must be in [0.2, 0.99]")
+        if not (0.2 <= self.adapt_threshold <= 1.0):
+            raise ValueError("mukhda.adapt_threshold must be in [0.2, 1.0]")
+        if not (0.0 <= self.adapt_rate <= 0.5):
+            raise ValueError("mukhda.adapt_rate must be in [0.0, 0.5]")
+        if self.reentry_confirm_s < 0.0:
+            raise ValueError("mukhda.reentry_confirm_s must be >= 0")
+
+
+@dataclass
 class TablaConfig:
     frame_size: int = 512
     clip_threshold: float = 0.98
@@ -292,6 +312,7 @@ class AppConfig:
     phrase: PhraseConfig = field(default_factory=PhraseConfig)
     raga: RagaConfig = field(default_factory=RagaConfig)
     taal: TaalConfig = field(default_factory=TaalConfig)
+    mukhda: MukhdaConfig = field(default_factory=MukhdaConfig)
     tabla: TablaConfig = field(default_factory=TablaConfig)
     monitor: MonitorConfig = field(default_factory=MonitorConfig)
 
@@ -304,6 +325,7 @@ class AppConfig:
         self.phrase.validate()
         self.raga.validate()
         self.taal.validate()
+        self.mukhda.validate()
         self.tabla.validate()
         self.monitor.validate()
 
@@ -327,7 +349,7 @@ def load_config(path: Optional[Union[str, Path]] = None) -> AppConfig:
         raw = yaml.safe_load(fh) or {}
     if not isinstance(raw, dict):
         raise ValueError(f"Configuration root must be a mapping, got {type(raw).__name__}")
-    allowed_sections = {"audio", "pitch", "music", "trajectory", "harmonium", "phrase", "raga", "taal", "tabla", "monitor"}
+    allowed_sections = {"audio", "pitch", "music", "trajectory", "harmonium", "phrase", "raga", "taal", "mukhda", "tabla", "monitor"}
     unknown_sections = set(raw.keys()) - allowed_sections
     if unknown_sections:
         raise ValueError(f"Unknown config sections: {sorted(unknown_sections)}")
@@ -340,6 +362,7 @@ def load_config(path: Optional[Union[str, Path]] = None) -> AppConfig:
         phrase=_merge_dataclass(PhraseConfig, raw.get("phrase")),
         raga=_merge_dataclass(RagaConfig, raw.get("raga")),
         taal=_merge_dataclass(TaalConfig, raw.get("taal")),
+        mukhda=_merge_dataclass(MukhdaConfig, raw.get("mukhda")),
         tabla=_merge_dataclass(TablaConfig, raw.get("tabla")),
         monitor=_merge_dataclass(MonitorConfig, raw.get("monitor")),
     )

@@ -10,6 +10,7 @@ from audio.capture import DualCaptureDiagnostics
 from audio.level_meter import LevelMetrics
 from harmonium.output import OutputDiagnostics
 from harmonium.synth import HarmoniumState
+from mukhda.coordinator import CoordinatorSnapshot
 from music.ornaments import OrnamentEvent
 from music.swara import SwaraReading
 from music.tonic_detector import TonicEstimate
@@ -125,8 +126,9 @@ def build_rich_renderable(
     perf_state: Optional[PerformanceSnapshot] = None,
     taal_tracker: Optional[TaalTracker] = None,
     tihai_state: Optional[TihaiSchedulerState] = None,
+    mukhda_state: Optional[CoordinatorSnapshot] = None,
 ):
-    """Build a flicker-free Rich layout table for Phases 1-8 monitoring."""
+    """Build a flicker-free Rich layout table for Phases 1-9 monitoring."""
     if Table is None or Panel is None or Text is None:
         return format_plain_line(
             elapsed_s, pitch, singer_level, tabla, diag, latency, tonic=tonic, swara=swara
@@ -311,6 +313,31 @@ def build_rich_renderable(
                 th_text.append(f" ({tihai_state.cancel_reason})", style="dim")
         table.add_row("Tihai Status", th_text)
 
+    # Mukhda recognition & full-flow coordinator (Phase 9)
+    if mukhda_state is not None:
+        m_colors = {
+            "LISTENING": "dim",
+            "MUKHDA_DETECTED": "bold green",
+            "VOCAL_PAUSE": "yellow",
+            "AI_IMPROVISING": "bold magenta",
+            "AI_TIHAI": "bold cyan",
+            "SAM_LANDING": "bold red",
+            "SINGER_MUKHDA_RESUME": "bold green",
+        }
+        mk_text = Text()
+        mk_text.append(f"{mukhda_state.stage:<20} ", style=m_colors.get(mukhda_state.stage, "white"))
+        mk_text.append(
+            f"| cycles={mukhda_state.cycles_completed} | overlap={mukhda_state.last_overlap_ms:.1f}ms\n"
+        )
+        mk_text.append(f"Mukhda: {mukhda_state.mukhda_summary}", style="dim")
+        if mukhda_state.reentry is not None and mukhda_state.reentry.expected_reentry_in_s is not None:
+            mk_text.append(
+                f" | re-entry in {mukhda_state.reentry.expected_reentry_in_s:.1f}s "
+                f"({mukhda_state.reentry.strategy})",
+                style="dim",
+            )
+        table.add_row("Mukhda / Flow", mk_text)
+
     # Performance-state controller (Phase 5)
     if perf_state is not None:
         s_colors = {
@@ -402,7 +429,7 @@ def build_rich_renderable(
 
     return Panel(
         table,
-        title="AI Hindustani Classical Harmonium Accompanist - Phases 1-8 Monitor",
-        subtitle="Dual capture + F0/Sa/swara + ornaments + phrases + raga + Teentaal + tihai + harmonium",
+        title="AI Hindustani Classical Harmonium Accompanist - Phases 1-9 Monitor",
+        subtitle="Dual capture + F0/Sa/swara + ornaments + phrases + raga + Teentaal + tihai + mukhda + harmonium",
         border_style="cyan",
     )

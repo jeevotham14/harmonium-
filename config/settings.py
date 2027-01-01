@@ -232,9 +232,10 @@ class RagaConfig:
     seed: Optional[int] = None
 
     def validate(self) -> None:
-        valid = {"yaman", "bhairav", "bhupali"}
-        if self.name not in valid:
-            raise ValueError(f"raga.name must be one of {sorted(valid)}, got {self.name!r}")
+        from raga.raga_definition import RAGAS
+
+        if self.name not in RAGAS:
+            raise ValueError(f"Unknown raga.name {self.name!r} (available: {len(RAGAS)} ragas)")
         if self.max_notes < 3 or self.min_notes < 2 or self.min_notes > self.max_notes:
             raise ValueError("Invalid raga min_notes/max_notes bounds")
 
@@ -249,8 +250,10 @@ class TaalConfig:
     bass_ratio_threshold: float = 0.38
 
     def validate(self) -> None:
-        if self.name not in {"teentaal"}:
-            raise ValueError(f"taal.name must be 'teentaal', got {self.name!r}")
+        from rhythm.taal import TAALS
+
+        if self.name not in TAALS:
+            raise ValueError(f"Unknown taal.name {self.name!r} (available: {len(TAALS)} taals)")
         if not (20.0 <= self.min_bpm < self.max_bpm <= 360.0):
             raise ValueError(f"Invalid taal BPM range [{self.min_bpm}, {self.max_bpm}]")
         if self.initial_bpm is not None and not (self.min_bpm <= self.initial_bpm <= self.max_bpm):

@@ -17,9 +17,10 @@ from __future__ import annotations
 import random
 from collections import deque
 from dataclasses import dataclass
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
-from accompaniment.phrase_detector import VocalPhrase
+if TYPE_CHECKING:
+    from accompaniment.phrase_detector import VocalPhrase
 from .raga_definition import (
     RagaDefinition,
     build_transition_weights,

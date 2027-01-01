@@ -14,7 +14,7 @@ from harmonium.output import OutputDiagnostics
 from harmonium.synth import HarmoniumState
 from mukhda.coordinator import CoordinatorSnapshot
 from music.ornaments import OrnamentEvent
-from music.swara import SwaraReading
+from music.swara import SwaraReading, hz_to_western_note
 from music.tonic_detector import TonicEstimate
 from pitch.base import PitchEstimate
 from pitch.pipeline import LatencyStats
@@ -153,22 +153,25 @@ def build_rich_renderable(
         f"({diag.block_size / diag.sample_rate * 1000:.1f} ms) | elapsed={elapsed_s:.1f}s{drift_str}",
     )
 
-    # Vocal pitch readout (raw continuous F0 — NOT quantized)
+    # Vocal pitch readout (raw continuous F0 — NOT quantized, NEVER locked to any note)
     if pitch is None:
         pitch_text = Text("Waiting for first vocal frame...", style="dim")
     elif pitch.voiced:
-        bar = _ascii_bar(pitch.confidence, width=18)
+        bar = _ascii_bar(pitch.confidence, width=16)
+        wn, woff = hz_to_western_note(pitch.f0_hz)
         pitch_text = Text()
         pitch_text.append("VOICED   ", style="bold green")
-        pitch_text.append(f"F0 = {pitch.f0_hz:7.2f} Hz", style="bold white")
-        pitch_text.append(f"  |  Confidence [{bar}] {pitch.confidence * 100:5.1f}%  ")
-        pitch_text.append(f"(CMND={pitch.aperiodicity:.3f})", style="dim")
+        pitch_text.append(f"raw F0 = {pitch.f0_hz:7.2f} Hz ", style="bold white")
+        pitch_text.append(f"({wn} {woff:+4.1f}c)", style="bold cyan")
+        pitch_text.append(f" | [{bar}] {pitch.confidence * 100:5.1f}% ", style="white")
+        pitch_text.append(f"(RMS={pitch.rms_dbfs:.1f} dBFS)", style="dim")
     else:
-        bar = _ascii_bar(pitch.confidence, width=18)
+        status_lbl = "SILENCE  " if pitch.rms_dbfs < -48.0 else ("LOW_CONF " if pitch.confidence >= 0.25 else "UNVOICED ")
+        bar = _ascii_bar(pitch.confidence, width=16)
         pitch_text = Text()
-        pitch_text.append("UNVOICED ", style="yellow")
-        pitch_text.append("F0 =    ---  Hz", style="dim")
-        pitch_text.append(f"  |  Confidence [{bar}] {pitch.confidence * 100:5.1f}%  ")
+        pitch_text.append(status_lbl, style="yellow")
+        pitch_text.append("raw F0 =    ---  Hz ", style="dim")
+        pitch_text.append(f"           | [{bar}] {pitch.confidence * 100:5.1f}% ", style="dim")
         pitch_text.append(f"(RMS={pitch.rms_dbfs:.1f} dBFS)", style="dim")
     table.add_row("Vocal Pitch (YIN)", pitch_text)
 

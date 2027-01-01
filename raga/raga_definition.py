@@ -73,6 +73,8 @@ class RagaDefinition:
     forbidden_bigrams: frozenset[tuple[str, str]]
     kan_hints: dict[str, str]              # target base swara -> typical grace-note base swara
     max_step_semitones: int = 5            # Prevent wild unidiomatic leaps during alap responses
+    ornament_notes: str = ""               # Guidance on characteristic meend/andolan/kan behaviour
+    directional_notes: str = ""            # Notes on directional/vakra/varjit restrictions
 
 
 def build_transition_weights(raga: RagaDefinition) -> dict[str, dict[str, float]]:
@@ -100,113 +102,115 @@ def build_transition_weights(raga: RagaDefinition) -> dict[str, dict[str, float]
     return weights
 
 
-RAGAS: dict[str, RagaDefinition] = {
-    "yaman": RagaDefinition(
-        key="yaman",
-        name="Raag Yaman",
-        thaat="Kalyan",
-        jati="Sampurna-Sampurna",
-        time_of_day="First quarter of night (evening)",
-        vadi="G",
-        samvadi="N",
-        allowed_swaras=frozenset({"S", "R", "G", "M", "P", "D", "N"}),
-        varjit_swaras=frozenset({"r", "g", "m", "d", "n"}),
-        nyasa_swaras=frozenset({"S", "R", "G", "P", "N"}),
-        aroha=(".N", "R", "G", "M", "D", "N", "S'"),
-        avaroha=("S'", "N", "D", "P", "M", "G", "R", "S"),
-        pakad=(".N", "R", "G", "R", ".N", "R", "S"),
-        characteristic_phrases=(
-            (".N", "R", "G", "R", "S"),
-            (".N", "R", "G", "M", "P"),
-            (".N", "R", "M", "G", "R", "S"),
-            ("G", "M", "P", "M", "G", "R", "S"),
-            ("G", "M", "D", "N", "S'"),
-            ("G", "M", "D", "P"),
-            ("P", "M", "G", "R", "S"),
-            ("N", "R'", "G'", "R'", "S'"),
-            ("D", "N", "R'", "S'"),
-            ("R", "G", "R", ".N", ".D", ".N", "S"),
-        ),
-        forbidden_bigrams=frozenset({
-            ("S", "P"),  # Avoid abrupt unornamented Sa->Pa leaps in Yaman responses
-            ("S", "D"),
-            ("R", "P"),
-            ("R", "D"),
-            ("P", "R"),
-            ("P", "S"),
-            ("N", "G"),
-        }),
-        kan_hints={"R": "G", "P": "M", "G": "M", "S": "N", "D": "N"},
-        max_step_semitones=5,
-    ),
-    "bhairav": RagaDefinition(
-        key="bhairav",
-        name="Raag Bhairav",
-        thaat="Bhairav",
-        jati="Sampurna-Sampurna",
-        time_of_day="Early morning (dawn)",
-        vadi="d",
-        samvadi="r",
-        allowed_swaras=frozenset({"S", "r", "G", "m", "P", "d", "N"}),
-        varjit_swaras=frozenset({"R", "g", "M", "D", "n"}),
-        nyasa_swaras=frozenset({"S", "r", "m", "P", "d"}),
-        aroha=("S", "r", "G", "m", "P", "d", "N", "S'"),
-        avaroha=("S'", "N", "d", "P", "m", "G", "r", "S"),
-        pakad=("G", "m", "d", "P", "G", "m", "r", "S"),
-        characteristic_phrases=(
-            ("S", "r", "G", "m", "P"),
-            ("G", "m", "d", "P"),
-            ("G", "m", "r", "S"),
-            ("m", "P", "d", "N", "S'"),
-            ("S'", "N", "d", "P", "m"),
-            ("P", "d", "m", "G", "r", "S"),
-            (".N", "S", "r", "S"),
-            (".d", ".N", "S", "r", "S"),
-        ),
-        forbidden_bigrams=frozenset({
-            ("S", "P"),
-            ("r", "d"),
-            ("G", "d"),  # Classic Bhairav passes through m (G-m-d)
-            ("d", "r"),
-        }),
-        kan_hints={"r": "S", "d": "P", "m": "G", "P": "m"},
-        max_step_semitones=5,
-    ),
-    "bhupali": RagaDefinition(
-        key="bhupali",
-        name="Raag Bhupali",
-        thaat="Kalyan",
-        jati="Audav-Audav",
-        time_of_day="Early evening",
-        vadi="G",
-        samvadi="D",
-        allowed_swaras=frozenset({"S", "R", "G", "P", "D"}),
-        varjit_swaras=frozenset({"r", "g", "m", "M", "d", "n", "N"}),
-        nyasa_swaras=frozenset({"S", "R", "G", "P", "D"}),
-        aroha=("S", "R", "G", "P", "D", "S'"),
-        avaroha=("S'", "D", "P", "G", "R", "S"),
-        pakad=("G", "R", "S", ".D", "S", "R", "G"),
-        characteristic_phrases=(
-            ("S", "R", "G", "R", "S"),
-            ("G", "R", "P", "G"),
-            ("G", "P", "D", "P", "G", "R", "S"),
-            ("P", "G", "D", "P", "G", "R", "S"),
-            ("S", "R", "G", "P", "D", "S'"),
-            ("S'", "D", "P", "G", "R", "S"),
-            (".D", "S", "R", "G", "R", "S"),
-        ),
-        forbidden_bigrams=frozenset({
-            ("S", "P"),
-            ("D", "R"),
-        }),
-        kan_hints={"G": "P", "P": "D", "R": "G", "D": "S"},
-        max_step_semitones=5,
-    ),
-}
+from pathlib import Path
+import json
+from typing import Optional
+
+from .catalog import RAGA_ALIASES, THAATS, build_comprehensive_ragas
+
+RAGAS: dict[str, RagaDefinition] = build_comprehensive_ragas(RagaDefinition)
+DEFAULT_CUSTOM_RAGAS_PATH = Path(__file__).resolve().parent.parent / "models" / "custom_ragas.json"
+
+
+def _normalize_raga_key(name: str) -> str:
+    k = name.strip().lower().replace("-", "_").replace(" ", "_")
+    return RAGA_ALIASES.get(k, k)
 
 
 def get_raga(name: str) -> RagaDefinition:
-    key = name.strip().lower()
+    key = _normalize_raga_key(name)
     if key not in RAGAS:
-        raise ValueError(f"Unknown raga {name!r}. Supported ragas: {sorted(RAGAS)}")
+        raise ValueError(f"Unknown raga {name!r}. Available ({len(RAGAS)}): {sorted(RAGAS)[:12]}...")
     return RAGAS[key]
+
+
+def search_ragas(query: str = "", thaat: Optional[str] = None) -> list[RagaDefinition]:
+    q = query.strip().lower()
+    items = list(RAGAS.values())
+    if thaat and thaat.lower() != "all":
+        items = [r for r in items if r.thaat.lower() == thaat.strip().lower()]
+    if q:
+        items = [
+            r for r in items
+            if q in r.name.lower() or q in r.key or q in r.thaat.lower()
+        ]
+    return sorted(items, key=lambda r: (r.thaat, r.name))
+
+
+def add_or_update_raga(raga: RagaDefinition) -> RagaDefinition:
+    if not raga.allowed_swaras or "S" not in raga.allowed_swaras:
+        raise ValueError("Custom raga must include 'S' in allowed_swaras")
+    RAGAS[raga.key] = raga
+    return raga
+
+
+def save_custom_raga(raga: RagaDefinition, path: Optional[str | Path] = None) -> Path:
+    add_or_update_raga(raga)
+    out = Path(path) if path is not None else DEFAULT_CUSTOM_RAGAS_PATH
+    out.parent.mkdir(parents=True, exist_ok=True)
+    existing: dict = {}
+    if out.exists():
+        try:
+            existing = json.loads(out.read_text(encoding="utf-8"))
+        except Exception:
+            existing = {}
+    existing[raga.key] = {
+        "key": raga.key,
+        "name": raga.name,
+        "thaat": raga.thaat,
+        "jati": raga.jati,
+        "time_of_day": raga.time_of_day,
+        "vadi": raga.vadi,
+        "samvadi": raga.samvadi,
+        "allowed_swaras": sorted(raga.allowed_swaras),
+        "varjit_swaras": sorted(raga.varjit_swaras),
+        "nyasa_swaras": sorted(raga.nyasa_swaras),
+        "aroha": list(raga.aroha),
+        "avaroha": list(raga.avaroha),
+        "pakad": list(raga.pakad),
+        "characteristic_phrases": [list(p) for p in raga.characteristic_phrases],
+        "forbidden_bigrams": [list(b) for b in raga.forbidden_bigrams],
+        "kan_hints": dict(raga.kan_hints),
+        "max_step_semitones": raga.max_step_semitones,
+        "ornament_notes": raga.ornament_notes,
+        "directional_notes": raga.directional_notes,
+    }
+    out.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+    return out
+
+
+def load_custom_ragas(path: Optional[str | Path] = None) -> int:
+    p = Path(path) if path is not None else DEFAULT_CUSTOM_RAGAS_PATH
+    if not p.exists():
+        return 0
+    data = json.loads(p.read_text(encoding="utf-8"))
+    count = 0
+    for key, raw in data.items():
+        raga = RagaDefinition(
+            key=_normalize_raga_key(raw.get("key", key)),
+            name=str(raw["name"]),
+            thaat=str(raw.get("thaat", "Custom")),
+            jati=str(raw.get("jati", "Sampurna")),
+            time_of_day=str(raw.get("time_of_day", "Any time")),
+            vadi=str(raw.get("vadi", "G")),
+            samvadi=str(raw.get("samvadi", "N")),
+            allowed_swaras=frozenset(raw["allowed_swaras"]),
+            varjit_swaras=frozenset(raw.get("varjit_swaras", [])),
+            nyasa_swaras=frozenset(raw.get("nyasa_swaras", ["S"])),
+            aroha=tuple(raw["aroha"]),
+            avaroha=tuple(raw["avaroha"]),
+            pakad=tuple(raw["pakad"]),
+            characteristic_phrases=tuple(tuple(p) for p in raw.get("characteristic_phrases", [])),
+            forbidden_bigrams=frozenset((b[0], b[1]) for b in raw.get("forbidden_bigrams", [])),
+            kan_hints=dict(raw.get("kan_hints", {})),
+            max_step_semitones=int(raw.get("max_step_semitones", 6)),
+            ornament_notes=str(raw.get("ornament_notes", "")),
+            directional_notes=str(raw.get("directional_notes", "")),
+        )
+        add_or_update_raga(raga)
+        count += 1
+    return count
+
+
+# Load any saved user-defined custom ragas automatically on import
+load_custom_ragas()

@@ -175,10 +175,27 @@ class TihaiGenerator:
 
     def _candidate_pallas(self) -> list[tuple[str, ...]]:
         preset = list(_TIHAI_PALLAS.get(self.raga.key, ()))
-        # Ensure fallback candidate from raga avaroha ending on S/S'
-        if not preset:
-            preset.append(self.raga.avaroha[-3:])
-        return preset
+        if preset:
+            return preset
+        # Dynamically derive authentic raga-specific pallas ending on S / S' for all 35+ ragas!
+        derived: list[tuple[str, ...]] = []
+        for src in (self.raga.pakad, *self.raga.characteristic_phrases, self.raga.avaroha, self.raga.aroha):
+            if src and strip_saptak(src[-1]) == "S":
+                for k in (3, 4, 5, 6, 2):
+                    if len(src) >= k:
+                        sub = src[-k:]
+                        if sub not in derived:
+                            derived.append(sub)
+        # Always include tail of avaroha ending on S as guaranteed fallback
+        if self.raga.avaroha and strip_saptak(self.raga.avaroha[-1]) == "S":
+            for k in (3, 4, 5, 2):
+                if len(self.raga.avaroha) >= k:
+                    sub = self.raga.avaroha[-k:]
+                    if sub not in derived:
+                        derived.append(sub)
+        if not derived:
+            derived.append(("S",))
+        return derived
 
     def generate(
         self,

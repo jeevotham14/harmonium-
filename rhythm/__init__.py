@@ -6,11 +6,21 @@ Phase 7: Real-time stroke detection (`TablaStrokeDetector`), taal definitions
 """
 
 from .stroke_detector import StrokeKind, TablaStroke, TablaStrokeDetector
-from .taal import TAALS, TaalDefinition, get_taal
+from .taal import (
+    ALL_LAYAKARI,
+    TAALS,
+    TaalDefinition,
+    add_or_update_taal,
+    get_taal,
+    load_custom_taals,
+    save_custom_taal,
+    search_taals,
+)
 from .taal_tracker import TaalState, TaalTracker
 from .tabla_monitor import TablaInputMonitor, TablaMonitorSnapshot
 
 __all__ = [
+    "ALL_LAYAKARI",
     "StrokeKind",
     "TAALS",
     "TaalDefinition",
@@ -20,5 +30,9 @@ __all__ = [
     "TablaMonitorSnapshot",
     "TablaStroke",
     "TablaStrokeDetector",
+    "add_or_update_taal",
     "get_taal",
+    "load_custom_taals",
+    "save_custom_taal",
+    "search_taals",
 ]

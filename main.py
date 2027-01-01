@@ -54,9 +54,9 @@ from pitch.trajectory import PitchTrajectoryBuffer
 from pitch.yin_detector import YinPitchDetector
 from raga.improviser import ImprovisedPhrase, RagaImproviser
 from raga.player import render_raga_demo_wav
-from raga.raga_definition import RAGAS
+from raga.raga_definition import RAGAS, get_raga
 from rhythm.stroke_detector import TablaStrokeDetector
-from rhythm.taal import TAALS
+from rhythm.taal import TAALS, get_taal
 from rhythm.taal_tracker import TaalTracker
 from rhythm.tabla_monitor import TablaInputMonitor, TablaMonitorSnapshot
 from tihai.generator import TihaiGenerator
@@ -224,9 +224,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--raga",
         type=str,
-        choices=tuple(sorted(RAGAS.keys())),
         default=None,
-        help="Selected raga for rule-validated improvisation (default: yaman).",
+        help=f"Selected raga ({len(RAGAS)} built-in across 10 thaats + custom ragas, default: yaman).",
     )
     parser.add_argument(
         "--render-raga-demo",
@@ -237,9 +236,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--taal",
         type=str,
-        choices=tuple(sorted(TAALS.keys())),
         default=None,
-        help="Taal for live tabla tracking (default: teentaal).",
+        help=f"Selected taal ({len(TAALS)} built-in + custom taals, default: teentaal).",
     )
     parser.add_argument(
         "--tabla-wav",
@@ -342,9 +340,9 @@ def apply_overrides(cfg: AppConfig, args: argparse.Namespace) -> AppConfig:
     if args.harmonium_output_device is not None:
         cfg.harmonium.output_device = _parse_device_arg(args.harmonium_output_device)
     if args.raga is not None:
-        cfg.raga.name = args.raga
+        cfg.raga.name = get_raga(args.raga).key
     if args.taal is not None:
-        cfg.taal.name = args.taal
+        cfg.taal.name = get_taal(args.taal).key
     if args.mukhda is not None:
         cfg.mukhda.notation = args.mukhda
     if args.mukhda_file is not None:

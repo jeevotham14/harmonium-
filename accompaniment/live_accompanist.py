@@ -182,7 +182,7 @@ class LiveAccompanist:
             self.engine.note_off(self._lead_key)
             self._lead_key = None
         if self._cont_active:
-            self.engine.set_continuous_pitch(self._last_freq_hz or 196.0, gate=False)
+            self.engine.set_continuous_pitch(self._last_freq_hz, gate=False)
             self._cont_active = False
         self._release_support()
 

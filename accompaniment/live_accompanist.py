@@ -102,7 +102,7 @@ class LiveAccompanist:
         self._lead_key_since_s: float = 0.0
         self._cand_key: Optional[int] = None
         self._cand_key_streak: int = 0
-        self._real_key_hz_buf: deque[float] = deque(maxlen=16)  # ~93 ms median window
+        self._real_key_hz_buf: deque[float] = deque(maxlen=9)  # ~52 ms responsive median window
         self._support_key: Optional[int] = None
         self._support_swara: Optional[str] = None
         self._support_since_s: float = 0.0
@@ -464,11 +464,11 @@ class LiveAccompanist:
                     prev_hz = 440.0 * (2.0 ** ((self._lead_key - 69.0) / 12.0))
                     dist_prev = abs(1200.0 * math.log2(max(med_hz, 25.0) / prev_hz))
                     # Anti ping-pong guard: reversing straight back to the previous key
-                    # (e.g. Pa -> ma -> Pa) within 0.6s requires a clear full-note move!
-                    is_ping_pong = (target_midi == self._prev_lead_key) and (held_s < 0.60)
-                    req_dist = 105.0 if is_ping_pong else 88.0
-                    req_streak = 10 if is_ping_pong else 6
-                    req_hold = 0.22 if is_ping_pong else 0.14
+                    # (e.g. Pa -> ma -> Pa) within 0.55s requires a clear full-note move!
+                    is_ping_pong = (target_midi == self._prev_lead_key) and (held_s < 0.55)
+                    req_dist = 105.0 if is_ping_pong else 82.0
+                    req_streak = 9 if is_ping_pong else 4
+                    req_hold = 0.22 if is_ping_pong else 0.09
                     if held_s >= req_hold and self._cand_key_streak >= req_streak and dist_prev >= req_dist:
                         switch_ok = True
 
@@ -598,14 +598,22 @@ class LiveAccompanist:
             )
             return self._last_status
 
-        # Unvoiced / short breathing gap: hold gently across micro-dropouts, then fade smoothly
+        # Unvoiced / pause:
+        # In `real_keys` mode, hold the last sung note (e.g. Pa) continuously until the
+        # singer actually sings the next note!
         self._voiced_streak = 0
         self._cand_key = None
         self._cand_key_streak = 0
-        eff_hold_s = max(self.hold_unvoiced_s, 0.22) if self.mode == "real_keys" else self.hold_unvoiced_s
+        if self.mode == "real_keys" and self._lead_key is not None:
+            self._real_key_hz_buf.clear()
+            self._last_status = self._make_status(
+                "steady", self._last_raga_swara, self._last_freq_hz, taal_accent, "holding_last_note"
+            )
+            return self._last_status
+
         still_holding = (
             self._last_voiced_t is not None
-            and (now_s - self._last_voiced_t) <= eff_hold_s
+            and (now_s - self._last_voiced_t) <= self.hold_unvoiced_s
             and self._last_freq_hz > 25.0
         )
         if not still_holding:

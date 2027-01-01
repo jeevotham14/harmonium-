@@ -276,6 +276,51 @@ def test_real_keys_stops_pa_ma_pa_ma_oscillation_but_follows_real_variation() ->
     assert calls == [55, 53], f"Expected deliberate Pa->ma [55, 53], got {calls}"
 
 
+def test_real_keys_holds_last_note_until_next_note_and_tracks_aroh_avaroh() -> None:
+    """Stopping on Pa must hold Pa across silence until the singer sings the next note."""
+    events: list[tuple[str, int]] = []
+
+    class _Spy:
+        def note_on(self, midi_note: int, velocity: float = 0.8, freq_hz_override=None) -> None:
+            events.append(("on", midi_note))
+
+        def note_off(self, midi_note: int) -> None:
+            events.append(("off", midi_note))
+
+        def set_continuous_pitch(self, freq_hz: float, gate: bool, velocity: float = 0.8) -> None:
+            pass
+
+        def set_bellows(self, pressure: float) -> None:
+            pass
+
+    acc = LiveAccompanist(_Spy(), mode="real_keys", raga="yaman", enable_drone=False, onset_confirm_frames=2)
+    t = 0.0
+    # Aroha: C3(48) D3(50) E3(52) F#3(54) G3(55=Pa) — each held ~240ms
+    aroh_hz = [130.81, 146.83, 164.81, 185.00, 196.00]
+    for hz in aroh_hz:
+        for _ in range(16):
+            acc.update(_pt(t, hz))
+            t += 0.015
+
+    assert [m for k, m in events if k == "on"] == [48, 50, 52, 54, 55]
+
+    # Singer STOPS on Pa (G3=55) for 5 full seconds of silence!
+    for _ in range(100):
+        st = acc.update(_pt(t, 0.0, voiced=False))
+        assert st.action == "holding_last_note"
+        t += 0.05
+
+    # Pa MUST still be held — zero note_off(55) during the entire 5s silence!
+    assert ("off", 55) not in events
+
+    # Singer sings the next note (A3=57, Dha) -> cleanly releases Pa(55) and presses Dha(57)!
+    for _ in range(12):
+        acc.update(_pt(t, 220.0))
+        t += 0.015
+    assert ("off", 55) in events
+    assert [m for k, m in events if k == "on"][-1] == 57
+
+
 def test_pure_real_keys_never_hijacked_during_pause_and_output_cb_safe() -> None:
     """In real_keys mode without a mukhda, pauses stay calm (no sudden improv/tihai blast)."""
     from harmonium.output import HarmoniumAudioOutput

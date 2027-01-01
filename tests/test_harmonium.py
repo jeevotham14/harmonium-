@@ -269,6 +269,30 @@ def test_sampled_harmonium_loads_and_loops_cleanly(tmp_path: Path) -> None:
     assert float(np.max(np.abs(np.diff(out)))) < 0.25
 
 
+def test_full_couple_plays_three_real_octaves_of_same_pitch() -> None:
+    from harmonium.sampler import SampledHarmonium
+
+    sdir = Path(__file__).resolve().parent.parent / "models" / "harmonium_samples"
+    if not sdir.is_dir() or not any(sdir.glob("*.wav")):
+        pytest.skip("Real harmonium WAV samples not present")
+    samp = SampledHarmonium(sdir, sample_rate=44100, register="coupled_all", volume=0.7)
+    # C3 (48) -> C2 (36) + C3 (48) + C4 (60)
+    samp.note_on(48, velocity=0.8)
+    active = {v.midi_note for v in samp._voices if v.active}
+    assert active == {48, 1048, 2048}
+    out = np.concatenate([samp.render(256) for _ in range(100)])
+    assert np.all(np.isfinite(out))
+    assert float(np.sqrt(np.mean(out[4096:] ** 2))) > 0.05
+    samp.note_off(48)
+    assert all(not v.gate for v in samp._voices if v.active)
+
+    # G3 (55, where G4 > E4) -> G1 (31) + G2 (43) + G3 (55), zero upward chipmunk shift!
+    samp2 = SampledHarmonium(sdir, sample_rate=44100, register="coupled_all", volume=0.7)
+    samp2.note_on(55, velocity=0.8)
+    active2 = {v.midi_note for v in samp2._voices if v.active}
+    assert active2 == {55, 1055, 3055}
+
+
 def test_follower_ignores_stray_blips_and_harmonic_bleed() -> None:
     eng = HarmoniumEngine(sample_rate=44100, register="male", volume=0.7)
     follower = HarmoniumFollower(

@@ -420,16 +420,21 @@ class SampledHarmonium:
         hz = float(freq_hz_override) if freq_hz_override is not None else 440.0 * (2.0 ** ((midi_note - 69.0) / 12.0))
         with self._lock:
             self._assign_voice(midi_note, hz, velocity, force_new=True)
-            # Authentic Indian harmonium coupler: pair with real recorded octave-below bass reed!
+            # Authentic Indian harmonium coupler: stay on the SAME pitch class across real octaves!
             if self._coupler in ("male_bass", "full_couple") and self._has_native_midi(midi_note - 12):
-                self._assign_voice(midi_note + 1000, hz * 0.5, velocity * 0.44, force_new=True)
-            # Optional upper real reed (only when natively recorded — zero chipmunk upward shift!)
-            if self._coupler == "full_couple" and self._has_native_midi(midi_note + 12):
-                self._assign_voice(midi_note + 2000, hz * 2.0, velocity * 0.24, force_new=True)
+                self._assign_voice(midi_note + 1000, hz * 0.5, velocity * 0.58, force_new=True)
+            if self._coupler == "full_couple":
+                if self._has_native_midi(midi_note + 12):
+                    # Real recorded octave above (zero pitch shifting!)
+                    self._assign_voice(midi_note + 2000, hz * 2.0, velocity * 0.38, force_new=True)
+                elif self._has_native_midi(midi_note - 24):
+                    # For notes above E3 (where midi+12 > E4), add warm real kharaj octave below
+                    # (midi - 24) rather than chipmunk pitch-shifting E4 upward!
+                    self._assign_voice(midi_note + 3000, hz * 0.25, velocity * 0.32, force_new=True)
 
     def note_off(self, midi_note: int) -> None:
         with self._lock:
-            targets = {midi_note, midi_note + 1000, midi_note + 2000}
+            targets = {midi_note, midi_note + 1000, midi_note + 2000, midi_note + 3000}
             for v in self._voices:
                 if v.midi_note in targets:
                     v.gate = False

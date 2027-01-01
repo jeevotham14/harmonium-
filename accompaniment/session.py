@@ -19,6 +19,7 @@ end-to-end automated integration tests (`tests/test_integration.py`).
 from __future__ import annotations
 
 import time
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -229,19 +230,21 @@ class AccompanistSession:
         self._latest_point: Optional[TrajectoryPoint] = None
         self._latest_perf: Optional[PerformanceSnapshot] = None
         self._latest_mukhda: Optional[CoordinatorSnapshot] = None
-        self._ornaments: list[OrnamentEvent] = []
-        self._strokes: list[TablaStroke] = []
-        self._coordinator_events: list[CoordinatorEvent] = []
+        self._ornaments: deque[OrnamentEvent] = deque(maxlen=256)
+        self._strokes: deque[TablaStroke] = deque(maxlen=512)
+        self._coordinator_events: deque[CoordinatorEvent] = deque(maxlen=256)
+        self._ornament_total: int = 0
+        self._stroke_total: int = 0
         self._owner: str = "off" if not self.harmonium_active else "follower"
         self._last_tick_ms: float = 0.0
 
     @property
     def ornaments(self) -> list[OrnamentEvent]:
-        return self._ornaments
+        return list(self._ornaments)
 
     @property
     def coordinator_events(self) -> list[CoordinatorEvent]:
-        return self._coordinator_events
+        return list(self._coordinator_events)
 
     def set_raga(self, raga_key: str) -> None:
         raga = get_raga(raga_key)
@@ -311,6 +314,8 @@ class AccompanistSession:
         self._ornaments.clear()
         self._strokes.clear()
         self._coordinator_events.clear()
+        self._ornament_total = 0
+        self._stroke_total = 0
         self._owner = "off" if not self.harmonium_active else "follower"
 
     def process_singer_chunk(
@@ -348,6 +353,7 @@ class AccompanistSession:
             new_orns = self.ornament_recognizer.update(self.trajectory.points, sample_ts)
             if new_orns:
                 self._ornaments.extend(new_orns)
+                self._ornament_total += len(new_orns)
 
             self._latest_perf, _ = self.perf_controller.update(pt, new_orns)
 
@@ -404,6 +410,7 @@ class AccompanistSession:
             detected = self.tabla_strokes.push_samples(samples, base_timestamp_s=base_timestamp_s)
             for st in detected:
                 self._strokes.append(st)
+                self._stroke_total += 1
                 self.taal_tracker.on_stroke(st)
         self.taal_tracker.advance(elapsed_s)
         return detected
@@ -422,8 +429,8 @@ class AccompanistSession:
             mukhda=self._latest_mukhda,
             harmonium_owner=self._owner,
             harmonium_state=self.engine.state() if self.engine is not None else None,
-            ornament_count=len(self._ornaments),
-            stroke_count=len(self._strokes),
+            ornament_count=self._ornament_total,
+            stroke_count=self._stroke_total,
             latency=self.pipeline.latency_stats(),
             tick_compute_ms=round(self._last_tick_ms, 3),
         )

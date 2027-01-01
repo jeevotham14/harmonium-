@@ -403,8 +403,30 @@ class PerformanceCoordinator:
         )
         self._last_reentry = reentry
 
+        # Record handoff start time whenever AI_ACCOMPANYING begins (even if we entered
+        # VOCAL_PAUSE earlier via BREATH_PAUSE / PHRASE_END).
+        if perf_snap is not None and perf_snap.can_improvise and not singer_voiced and self._last_handoff_start_s is None:
+            self._last_handoff_start_s = now_s - perf_snap.silence_duration_s
+
         # 6. Main stage progression
-        is_handoff = bool(perf_snap is not None and perf_snap.can_improvise and not singer_voiced)
+        # When live tabla/taal is locked with Sam confidence, do NOT let Phase 5's blind
+        # 3.2s fallback timer (`SINGER_REENTRY`) prematurely cancel the tihai window before Sam.
+        taal_window_open = bool(
+            taal_state is not None
+            and taal_state.locked
+            and taal_state.sam_confidence >= 0.25
+            and not singer_voiced
+            and self._last_handoff_start_s is not None
+            and (now_s - self._last_handoff_start_s) < 16.0
+        )
+        is_handoff = bool(
+            (not singer_voiced)
+            and perf_snap is not None
+            and (
+                perf_snap.can_improvise
+                or (taal_window_open and perf_snap.state in ("AI_ACCOMPANYING", "SINGER_REENTRY"))
+            )
+        )
         if self._stage in ("LISTENING", "MUKHDA_DETECTED", "SINGER_MUKHDA_RESUME"):
             if perf_snap is not None and perf_snap.state in ("BREATH_PAUSE", "PHRASE_END"):
                 self._stage = "VOCAL_PAUSE"
@@ -434,15 +456,18 @@ class PerformanceCoordinator:
         elif self._stage == "AI_IMPROVISING":
             # Stop improvisation cleanly before vocalist's pickup or when tihai window opens
             improv_done = (not self._improv_schedule) or (now_s >= self._improv_schedule[-1][1])
-            if reentry.should_start_tihai or improv_done:
-                # Wait to yield if no taal lock and re-entry is right around the corner
-                if taal_state is not None and taal_state.locked:
+            if reentry.should_start_tihai:
+                self._plan_and_start_tihai(now_s, use_sa_hz, taal_state, engine)
+                new_events.append(self._events[-1])
+            elif improv_done:
+                if taal_state is not None and taal_state.locked and taal_state.sam_confidence >= 0.25:
+                    # Wait cleanly until the exact tihai window opens rather than launching a 15-beat tihai early
+                    self._silence_ai_now(engine, now_s, "improv_complete_waiting_tihai")
+                    self._stage = "VOCAL_PAUSE"
+                elif reentry.expected_reentry_in_s is None or reentry.expected_reentry_in_s >= 2.2:
                     self._plan_and_start_tihai(now_s, use_sa_hz, taal_state, engine)
                     new_events.append(self._events[-1])
-                elif improv_done and (reentry.expected_reentry_in_s is None or reentry.expected_reentry_in_s >= 2.2):
-                    self._plan_and_start_tihai(now_s, use_sa_hz, taal_state, engine)
-                    new_events.append(self._events[-1])
-                elif improv_done:
+                else:
                     self._silence_ai_now(engine, now_s, "improv_complete")
                     self._stage = "VOCAL_PAUSE"
             else:
@@ -453,7 +478,9 @@ class PerformanceCoordinator:
             if sam_ev is not None:
                 new_events.append(sam_ev)
             elif self.tihai_scheduler.state.status == "CANCELLED":
-                self._silence_ai_now(engine, now_s, self.tihai_scheduler.state.cancel_reason or "tihai_cancelled")
+                reason = self.tihai_scheduler.state.cancel_reason or "tihai_cancelled"
+                self._silence_ai_now(engine, now_s, reason)
+                new_events.append(self._emit(now_s, "tihai_cancelled", reason))
                 self._stage = "VOCAL_PAUSE"
 
         elif self._stage == "SAM_LANDING":

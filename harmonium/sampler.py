@@ -122,6 +122,8 @@ class SampledHarmonium:
                 "Name files like C3.wav, C#3.wav, D3.wav, F#3.wav, or MIDI numbers (60.wav)."
             )
         self._active_bank = "male" if "male" in self.banks else next(iter(self.banks.keys()))
+        self._bellows_gain = 1.0
+        self._pitch_bend_semitones = 0.0
         self._voices = [_SampleVoice() for _ in range(max_polyphony)]
         self._cont_voice = _SampleVoice()
 
@@ -242,13 +244,18 @@ class SampledHarmonium:
                 v.gate = False
 
     def set_bellows(self, pressure: float) -> None:
-        pass
+        """Modulate overall acoustic swell gently (`[0.5 .. 1.25]`)."""
+        with self._lock:
+            self._bellows_gain = float(np.clip(pressure, 0.5, 1.25))
 
     def set_timbre(self, timbre: float) -> None:
+        # Fixed by the real recorded acoustic harmonium reed sample bank.
         pass
 
     def set_pitch_bend(self, semitones: float) -> None:
-        pass
+        """Apply continuous pitch bend in semitones (`[-12 .. +12]`)."""
+        with self._lock:
+            self._pitch_bend_semitones = float(np.clip(semitones, -12.0, 12.0))
 
     def state(self):
         from .synth import HarmoniumState
@@ -263,7 +270,7 @@ class SampledHarmonium:
                 register=f"sampled:{self._active_bank}",
                 volume=self._volume,
                 timbre=1.0,
-                pitch_bend_semitones=0.0,
+                pitch_bend_semitones=self._pitch_bend_semitones,
                 peak_level=0.0,
             )
 
@@ -329,7 +336,8 @@ class SampledHarmonium:
             hz_curve = np.full(active_len, v.target_hz, dtype=np.float64)
 
         # 3. Vectorized fractional sample positions wrapped cleanly inside [loop_start, loop_end)
-        rates = hz_curve / s.base_hz
+        bend_mul = 2.0 ** (self._pitch_bend_semitones / 12.0) if self._pitch_bend_semitones != 0.0 else 1.0
+        rates = (hz_curve * bend_mul) / s.base_hz
         offsets = np.cumsum(rates) - rates
         pos = v.pos + offsets
         next_pos = float(pos[-1] + rates[-1])
@@ -371,4 +379,4 @@ class SampledHarmonium:
                 mix += self._render_voice(v, num_frames)
             if len(active) > 1:
                 mix *= 1.0 / math.sqrt(min(len(active), 4) * 0.7)
-            return np.clip(mix * self._volume, -0.98, 0.98).astype(np.float32)
+            return np.clip(mix * self._volume * self._bellows_gain, -0.98, 0.98).astype(np.float32)

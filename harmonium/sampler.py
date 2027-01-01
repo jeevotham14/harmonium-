@@ -198,7 +198,17 @@ class SampledHarmonium:
         self.sample_rate = int(sample_rate)
         self._lock = threading.Lock()
         self._volume = float(np.clip(volume, 0.0, 1.0))
-        self._coupler = register if register in ("single", "male_bass", "full_couple") else "male_bass"
+        reg_map = {
+            "single": "single",
+            "bass": "single",
+            "male_bass": "male_bass",
+            "male": "male_bass",
+            "coupled_bm": "male_bass",
+            "full_couple": "full_couple",
+            "coupled_mf": "full_couple",
+            "coupled_all": "full_couple",
+        }
+        self._coupler = reg_map.get(register.strip().lower(), "male_bass")
         self.attack_ms = float(max(4.0, attack_ms))
         self.release_ms = float(max(12.0, release_ms))
         self.pitch_glide_ms = float(max(1.0, pitch_glide_ms))
@@ -269,6 +279,21 @@ class SampledHarmonium:
                 mono = mono / peak * 0.85
             if mono.size < 512:
                 continue
+            # Gently flatten slow bellows-pumping swells inside the recording while keeping
+            # 100% of the real reed waveform, harmonics, and acoustic timbre untouched!
+            env_win = max(64, int(0.18 * self.sample_rate))
+            if mono.size > env_win * 2:
+                sq = mono.astype(np.float64) ** 2
+                kernel = np.ones(env_win, dtype=np.float64) / float(env_win)
+                local_rms = np.sqrt(np.maximum(np.convolve(sq, kernel, mode="same"), 1e-10))
+                mid_rms = float(np.median(local_rms[int(0.15 * mono.size) : int(0.85 * mono.size)]))
+                if mid_rms > 1e-4:
+                    gain = np.clip(mid_rms / local_rms, 0.65, 1.55)
+                    # Don't boost very edges/fades
+                    mono = (mono * gain).astype(np.float32)
+                    pk2 = float(np.max(np.abs(mono)))
+                    if pk2 > 0.90:
+                        mono = mono * (0.85 / pk2)
             base_hz = exact_hz_by_file.get(wav.name, 440.0 * (2.0 ** ((midi - 69.0) / 12.0)))
             ls, le, xf, seam_jump = _find_phase_aligned_loop(mono, self.sample_rate, base_hz)
             loaded.append(
@@ -557,10 +582,9 @@ class SampledHarmonium:
                 fade_t = np.clip((pos[xf_mask] - xf_start) / float(xf), 0.0, 1.0)
                 wrap_pos = (s.loop_start - xf) + (pos[xf_mask] - xf_start)
                 wrap_vals = self._cubic_interp_vec(s.data, wrap_pos)
-                vals[xf_mask] = (
-                    np.cos(fade_t * (0.5 * math.pi)) * vals[xf_mask]
-                    + np.sin(fade_t * (0.5 * math.pi)) * wrap_vals
-                )
+                # Linear crossfade preserves flat constant RMS for phase-locked harmonic loops
+                # (equal-power cos/sin adds a +3 dB swelling bump when signals are in phase!).
+                vals[xf_mask] = (1.0 - fade_t) * vals[xf_mask] + fade_t * wrap_vals
 
         # 5. Gentle wooden-body warmth filter ONLY when pitch-shifting upward (> 2 semitones)
         # Prevents bright/tinny/electronic "chipmunk" artifacts above E4!

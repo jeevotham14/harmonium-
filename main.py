@@ -481,32 +481,10 @@ def _create_tonic_detector(cfg: AppConfig) -> TonicDetector:
 
 
 def _create_harmonium_engine(cfg: AppConfig):
-    # Prefer real multi-sampled harmonium WAVs when configured or present locally
-    sample_dir = cfg.harmonium.sample_dir
-    default_samples = Path(__file__).with_name("models") / "harmonium_samples"
-    if sample_dir is None and default_samples.is_dir() and any(default_samples.glob("*.wav")):
-        sample_dir = str(default_samples)
-    if sample_dir is not None:
-        from harmonium.sampler import SampledHarmonium
-
-        return SampledHarmonium(
-            sample_dir=sample_dir,
-            sample_rate=cfg.audio.sample_rate,
-            volume=cfg.harmonium.volume,
-        )
-    h = cfg.harmonium
-    return HarmoniumEngine(
-        sample_rate=cfg.audio.sample_rate,
-        register=h.register,
-        volume=h.volume,
-        timbre=h.timbre,
-        attack_ms=h.attack_ms,
-        decay_ms=h.decay_ms,
-        sustain_level=h.sustain_level,
-        release_ms=h.release_ms,
-        pitch_glide_ms=h.pitch_glide_ms,
-        breath_noise_level=h.breath_noise_level,
-    )
+    engine = create_harmonium_engine(cfg, base_dir=Path(__file__).resolve().parent, allow_synth_fallback=False)
+    if hasattr(engine, "sample_bank_report"):
+        print(engine.sample_bank_report().format_summary())
+    return engine
 
 
 def run_replay(cfg: AppConfig, args: argparse.Namespace) -> int:

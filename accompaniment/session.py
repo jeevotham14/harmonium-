@@ -68,20 +68,37 @@ class SessionSnapshot:
     tick_compute_ms: float
 
 
-def create_harmonium_engine(cfg: AppConfig, base_dir: Optional[Path] = None):
-    """Build real `SampledHarmonium` if WAV bank exists, else calibrated `HarmoniumEngine`."""
+def create_harmonium_engine(
+    cfg: AppConfig,
+    base_dir: Optional[Path] = None,
+    allow_synth_fallback: bool = False,
+):
+    """Load the real acoustic `SampledHarmonium` bank (no silent oscillator fallback!).
+
+    Raises `FileNotFoundError` if real WAV samples are missing unless
+    `allow_synth_fallback=True` is explicitly requested.
+    """
     root = base_dir or Path(__file__).resolve().parent.parent
     sample_dir = cfg.harmonium.sample_dir
     default_samples = root / "models" / "harmonium_samples"
-    if sample_dir is None and default_samples.is_dir() and any(default_samples.glob("*.wav")):
-        sample_dir = str(default_samples)
-    if sample_dir is not None:
+    resolved_dir = Path(sample_dir) if sample_dir is not None else default_samples
+
+    if resolved_dir.is_dir() and any(resolved_dir.glob("*.wav")):
         from harmonium.sampler import SampledHarmonium
 
-        return SampledHarmonium(
-            sample_dir=sample_dir,
+        engine = SampledHarmonium(
+            sample_dir=resolved_dir,
             sample_rate=cfg.audio.sample_rate,
             volume=cfg.harmonium.volume,
+            register=cfg.harmonium.register,
+        )
+        return engine
+
+    if not allow_synth_fallback:
+        raise FileNotFoundError(
+            f"Real harmonium WAV samples not found in '{resolved_dir}'. "
+            "Refusing to silently fall back to an electronic oscillator. "
+            "Restore models/harmonium_samples/*.wav or pass allow_synth_fallback=True."
         )
     h = cfg.harmonium
     return HarmoniumEngine(

@@ -219,3 +219,22 @@ def test_vectorized_sampled_harmonium_speed_and_integrity() -> None:
         assert np.isfinite(out).all()
         assert float(np.max(np.abs(out))) <= 0.99
     assert float(np.percentile(times, 95)) < 2.0
+
+
+def test_real_sample_loop_quality_and_no_silent_fallback(tmp_path: Path) -> None:
+    from accompaniment.session import create_harmonium_engine
+
+    cfg = load_config()
+    cfg.harmonium.sample_dir = str(tmp_path / "missing_samples")
+    with pytest.raises(FileNotFoundError, match="Refusing to silently fall back"):
+        create_harmonium_engine(cfg, allow_synth_fallback=False)
+
+    sdir = Path(__file__).resolve().parent.parent / "models" / "harmonium_samples"
+    if not sdir.is_dir() or not any(sdir.glob("*.wav")):
+        pytest.skip("Real harmonium WAV samples not present")
+    samp = SampledHarmonium(sdir, sample_rate=44100, register="male_bass")
+    rep = samp.sample_bank_report()
+    assert rep.loaded_count == 37
+    assert not rep.missing_in_range
+    assert rep.max_loop_seam_jump < 0.20
+    assert rep.mean_loop_seam_jump < 0.06

@@ -8,6 +8,7 @@ from .phrase_detector import (
     VocalPhraseDetector,
     VocalistState,
 )
+from .session import AccompanistSession, SessionSnapshot, create_harmonium_engine
 from .state_controller import (
     PerformanceSnapshot,
     PerformanceState,
@@ -16,14 +17,17 @@ from .state_controller import (
 )
 
 __all__ = [
+    "AccompanistSession",
     "HarmoniumRole",
     "PauseKind",
     "PerformanceSnapshot",
     "PerformanceState",
     "PerformanceStateController",
     "PhraseDetectorState",
+    "SessionSnapshot",
     "StateTransition",
     "VocalPhrase",
     "VocalPhraseDetector",
     "VocalistState",
+    "create_harmonium_engine",
 ]

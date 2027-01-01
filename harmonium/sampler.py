@@ -267,45 +267,99 @@ class SampledHarmonium:
                 peak_level=0.0,
             )
 
+    @staticmethod
+    def _cubic_interp_vec(data: np.ndarray, pos: np.ndarray) -> np.ndarray:
+        """Vectorized 4-point Catmull-Rom cubic interpolation (zero per-sample Python loop)."""
+        n = data.size
+        idx = np.floor(pos).astype(np.int64)
+        t = pos - idx
+        i0 = np.clip(idx - 1, 0, n - 1)
+        i1 = np.clip(idx, 0, n - 1)
+        i2 = np.clip(idx + 1, 0, n - 1)
+        i3 = np.clip(idx + 2, 0, n - 1)
+        p0 = data[i0]
+        p1 = data[i1]
+        p2 = data[i2]
+        p3 = data[i3]
+        a = -0.5 * p0 + 1.5 * p1 - 1.5 * p2 + 0.5 * p3
+        b = p0 - 2.5 * p1 + 2.0 * p2 - 0.5 * p3
+        c = -0.5 * p0 + 0.5 * p2
+        return ((a * t + b) * t + c) * t + p1
+
     def _render_voice(self, v: _SampleVoice, num_frames: int) -> np.ndarray:
         if not v.active or v.sample is None:
             return np.zeros(num_frames, dtype=np.float64)
 
         s = v.sample
-        out = np.zeros(num_frames, dtype=np.float64)
         atk_step = 1.0 / max(1.0, (self.attack_ms * 0.001) * self.sample_rate)
         rel_coeff = math.exp(-1.0 / max(1.0, (self.release_ms * 0.001) * self.sample_rate * 0.35))
         glide_coeff = math.exp(-1.0 / max(1.0, (self.pitch_glide_ms * 0.001) * self.sample_rate))
         loop_len = max(1, s.loop_end - s.loop_start)
         xf = s.crossfade
+        n_idx = np.arange(1, num_frames + 1, dtype=np.float64)
 
-        for i in range(num_frames):
-            if v.gate:
-                v.env = min(1.0, v.env + atk_step)
+        # 1. Exact closed-form envelope curve
+        if v.gate:
+            env = np.minimum(1.0, v.env + atk_step * n_idx)
+            v.env = float(env[-1])
+            active_len = num_frames
+        else:
+            env = v.env * (rel_coeff ** n_idx)
+            dead = np.flatnonzero(env < 1e-4)
+            if dead.size > 0:
+                active_len = int(dead[0])
+                env = env[:active_len]
+                v.env = 0.0
+                v.active = False
+                v.midi_note = None
             else:
-                v.env *= rel_coeff
-                if v.env < 1e-4:
-                    v.env = 0.0
-                    v.active = False
-                    v.midi_note = None
-                    break
+                active_len = num_frames
+                v.env = float(env[-1])
 
-            v.current_hz = v.target_hz + (v.current_hz - v.target_hz) * glide_coeff
-            rate = v.current_hz / s.base_hz
+        if active_len == 0:
+            return np.zeros(num_frames, dtype=np.float64)
 
-            val = _cubic_interp(s.data, v.pos)
-            # Equal-power loop crossfade near loop_end eliminates seam clicks
-            if xf > 0 and v.pos >= (s.loop_end - xf):
-                fade_t = min(1.0, (v.pos - (s.loop_end - xf)) / float(xf))
-                wrap_pos = s.loop_start + (v.pos - (s.loop_end - xf))
-                wrap_val = _cubic_interp(s.data, wrap_pos)
-                val = math.cos(fade_t * 0.5 * math.pi) * val + math.sin(fade_t * 0.5 * math.pi) * wrap_val
+        # 2. Exact closed-form exponential pitch glide
+        k = n_idx[:active_len]
+        if abs(v.current_hz - v.target_hz) > 1e-4:
+            hz_curve = v.target_hz + (v.current_hz - v.target_hz) * (glide_coeff ** k)
+            v.current_hz = float(hz_curve[-1])
+        else:
+            v.current_hz = v.target_hz
+            hz_curve = np.full(active_len, v.target_hz, dtype=np.float64)
 
-            out[i] = val * v.env * v.velocity
-            v.pos += rate
-            if v.pos >= s.loop_end:
-                v.pos -= loop_len
-        return out
+        # 3. Vectorized fractional sample positions wrapped cleanly inside [loop_start, loop_end)
+        rates = hz_curve / s.base_hz
+        offsets = np.cumsum(rates) - rates
+        pos = v.pos + offsets
+        next_pos = float(pos[-1] + rates[-1])
+        if next_pos >= s.loop_end:
+            next_pos = s.loop_start + ((next_pos - s.loop_start) % loop_len)
+        v.pos = next_pos
+
+        over = pos >= s.loop_end
+        if np.any(over):
+            pos = np.where(over, s.loop_start + ((pos - s.loop_start) % loop_len), pos)
+
+        # 4. Vectorized Catmull-Rom read + equal-power loop crossfade
+        vals = self._cubic_interp_vec(s.data, pos)
+        if xf > 0:
+            xf_start = float(s.loop_end - xf)
+            xf_mask = pos >= xf_start
+            if np.any(xf_mask):
+                fade_t = np.clip((pos[xf_mask] - xf_start) / float(xf), 0.0, 1.0)
+                wrap_pos = s.loop_start + (pos[xf_mask] - xf_start)
+                wrap_vals = self._cubic_interp_vec(s.data, wrap_pos)
+                vals[xf_mask] = (
+                    np.cos(fade_t * (0.5 * math.pi)) * vals[xf_mask]
+                    + np.sin(fade_t * (0.5 * math.pi)) * wrap_vals
+                )
+
+        if active_len < num_frames:
+            out = np.zeros(num_frames, dtype=np.float64)
+            out[:active_len] = vals * env * v.velocity
+            return out
+        return vals * env * v.velocity
 
     def render(self, num_frames: int) -> np.ndarray:
         if num_frames <= 0:

@@ -22,6 +22,7 @@ from typing import Optional
 import numpy as np
 
 from accompaniment.phrase_detector import VocalPhraseDetector
+from accompaniment.session import AccompanistSession, create_harmonium_engine
 from accompaniment.state_controller import PerformanceSnapshot, PerformanceStateController
 from audio.capture import DualAudioCapture
 from audio.devices import format_device_table, list_devices
@@ -634,87 +635,24 @@ def run_tabla_replay(cfg: AppConfig, args: argparse.Namespace) -> int:
 
 def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
     capture = DualAudioCapture(cfg.audio, singer_only=args.singer_only)
-    pipeline = VocalPitchPipeline(cfg.audio.sample_rate, cfg.pitch)
-    singer_meter = LevelMeter(cfg.audio.sample_rate, clip_threshold=cfg.tabla.clip_threshold)
-    tabla_monitor = TablaInputMonitor(cfg.audio.sample_rate, cfg.tabla)
-    tabla_strokes = TablaStrokeDetector(
-        sample_rate=cfg.audio.sample_rate,
-        onset_multiplier=cfg.taal.onset_multiplier,
-        bass_ratio_threshold=cfg.taal.bass_ratio_threshold,
-    )
-    taal_tracker = TaalTracker(
-        taal=cfg.taal.name,
-        min_bpm=cfg.taal.min_bpm,
-        max_bpm=cfg.taal.max_bpm,
-        initial_bpm=cfg.taal.initial_bpm,
-    )
-    tonic_detector = _create_tonic_detector(cfg)
-    swara_mapper = SwaraMapper(tuning=cfg.music.tuning)  # type: ignore[arg-type]
-    hop_s = cfg.pitch.hop_size / float(cfg.audio.sample_rate)
-    trajectory = PitchTrajectoryBuffer(
-        history_seconds=cfg.trajectory.history_seconds,
-        hop_seconds=hop_s,
-        min_cutoff_hz=cfg.trajectory.min_cutoff_hz,
-        beta=cfg.trajectory.beta,
-        d_cutoff_hz=cfg.trajectory.d_cutoff_hz,
-        enable_despike=cfg.trajectory.enable_despike,
-        despike_threshold_cents=cfg.trajectory.despike_threshold_cents,
-        swara_mapper=swara_mapper,
-    )
-    recognizer = OrnamentRecognizer(
-        swara_mapper=swara_mapper,
-        window_seconds=cfg.trajectory.ornament_window_s,
-    )
-    phrase_detector = VocalPhraseDetector(
-        breath_max_s=cfg.phrase.breath_max_s,
-        phrase_end_min_s=cfg.phrase.phrase_end_min_s,
-        handoff_resolved_s=cfg.phrase.handoff_resolved_s,
-        handoff_unresolved_s=cfg.phrase.handoff_unresolved_s,
-        min_phrase_duration_s=cfg.phrase.min_phrase_duration_s,
-        resume_confirm_s=cfg.phrase.resume_confirm_s,
-        nyasa_velocity_max_c_s=cfg.phrase.nyasa_velocity_max_c_s,
-        hop_seconds=hop_s,
-    )
-    perf_controller = PerformanceStateController(phrase_detector=phrase_detector)
     initial_mukhda: Optional[MukhdaProfile] = _resolve_mukhda_profile(cfg)
-    coordinator = PerformanceCoordinator(
-        raga_key=cfg.raga.name,
-        taal_key=cfg.taal.name,
-        tuning=cfg.music.tuning,
-        mukhda=initial_mukhda,
-        fallback_bpm=cfg.taal.initial_bpm or 110.0,
-        seed=cfg.raga.seed,
-        reentry_confirm_s=cfg.mukhda.reentry_confirm_s,
-    )
-    coordinator.recognizer.match_threshold = cfg.mukhda.match_threshold
-    coordinator.recognizer.adapt_threshold = cfg.mukhda.adapt_threshold
-    coordinator.recognizer.adapt_rate = cfg.mukhda.adapt_rate
-    latest_perf_snap: Optional[PerformanceSnapshot] = None
-    latest_mukhda_snap: Optional[CoordinatorSnapshot] = None
-    detected_ornaments: list[OrnamentEvent] = []
-    frame_idx = 0
-
-    harmonium_engine: Optional[HarmoniumEngine] = None
-    harmonium_follower: Optional[HarmoniumFollower] = None
-    harmonium_output: Optional[HarmoniumAudioOutput] = None
-    if cfg.harmonium.enabled:
-        harmonium_engine = _create_harmonium_engine(cfg)
-        harmonium_follower = HarmoniumFollower(
-            harmonium_engine,
-            mode=cfg.harmonium.mode,  # type: ignore[arg-type]
-            hold_unvoiced_s=min(cfg.harmonium.hold_unvoiced_ms, 50.0) * 0.001,
-            min_confidence=max(cfg.pitch.min_confidence, 0.72),
-            onset_confirm_frames=4,
-            self_echo_guard=True,
-            tuning=cfg.music.tuning,
-            tonic_hz=cfg.music.tonic_hz,
-        )
-        harmonium_output = HarmoniumAudioOutput(
+    harmonium_engine = _create_harmonium_engine(cfg) if cfg.harmonium.enabled else None
+    harmonium_output: Optional[HarmoniumAudioOutput] = (
+        HarmoniumAudioOutput(
             harmonium_engine,
             device=cfg.harmonium.output_device,
             block_size=cfg.audio.block_size,
             latency_hint=cfg.audio.latency_hint,
         )
+        if harmonium_engine is not None
+        else None
+    )
+    session = AccompanistSession(
+        cfg,
+        engine=harmonium_engine,
+        mukhda=initial_mukhda,
+        enable_harmonium_control=cfg.harmonium.enabled,
+    )
 
     csv_file = None
     csv_writer = None
@@ -725,29 +663,11 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
         csv_writer = csv.writer(csv_file)
         csv_writer.writerow(
             [
-                "elapsed_s",
-                "voiced",
-                "f0_hz",
-                "smoothed_f0_hz",
-                "confidence",
-                "aperiodicity",
-                "sa_hz",
-                "sa_source",
-                "sa_confidence",
-                "swara",
-                "swara_name",
-                "saptak",
-                "cents_from_sa",
-                "smoothed_cents_from_sa",
-                "velocity_cents_per_s",
-                "deviation_cents",
-                "ornament",
-                "singer_rms_dbfs",
-                "singer_clipped",
-                "tabla_rms_dbfs",
-                "tabla_active",
-                "tabla_spike",
-                "dsp_time_ms",
+                "elapsed_s", "voiced", "f0_hz", "smoothed_f0_hz", "confidence", "aperiodicity",
+                "sa_hz", "sa_source", "sa_confidence", "swara", "swara_name", "saptak",
+                "cents_from_sa", "smoothed_cents_from_sa", "velocity_cents_per_s",
+                "deviation_cents", "ornament", "singer_rms_dbfs", "singer_clipped",
+                "tabla_rms_dbfs", "tabla_active", "tabla_spike", "dsp_time_ms",
             ]
         )
 
@@ -780,92 +700,50 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
     plain_interval = cfg.monitor.plain_log_interval_s
     last_display = 0.0
 
-    latest_pitch: Optional[PitchEstimate] = None
-    latest_singer_level: Optional[LevelMetrics] = None
-    latest_tabla: Optional[TablaMonitorSnapshot] = None
-    latest_tonic: TonicEstimate = tonic_detector.current
-    latest_swara: Optional[SwaraReading] = None
-
     def _poll_once(elapsed_s: float) -> None:
-        nonlocal latest_pitch, latest_singer_level, latest_tabla, latest_tonic, latest_swara, latest_perf_snap, latest_mukhda_snap, frame_idx
-
         singer_chunk, singer_ts, _ = capture.singer_buffer.read_all()
         if singer_chunk.size > 0:
-            latest_singer_level = singer_meter.process(singer_chunk)
-            estimates = pipeline.push_samples(singer_chunk, capture_timestamp=singer_ts)
-            if estimates:
-                t_lv = latest_tabla.level if latest_tabla is not None else None
-                for est in estimates:
-                    latest_pitch = est
-                    latest_tonic = tonic_detector.update(est.f0_hz, est.confidence, est.voiced)
-                    sample_ts = (frame_idx * cfg.pitch.hop_size + cfg.pitch.frame_size * 0.5) / float(cfg.audio.sample_rate)
-                    frame_idx += 1
-                    pt = trajectory.push(
-                        f0_hz=est.f0_hz,
-                        confidence=est.confidence,
-                        voiced=est.voiced,
-                        sa_hz=latest_tonic.sa_hz,
-                        timestamp_s=sample_ts,
+            rows = session.process_singer_chunk(
+                singer_chunk,
+                capture_timestamp=singer_ts,
+                tabla_enabled=(not capture.singer_only),
+            )
+            if csv_writer is not None and rows:
+                snap = session.snapshot(elapsed_s)
+                t_lv = snap.tabla_monitor.level if snap.tabla_monitor is not None else None
+                for est, pt, new_orns in rows:
+                    sw = (
+                        session.swara_mapper.map_frequency(pt.smoothed_f0_hz, snap.tonic.sa_hz)
+                        if (est.voiced and snap.tonic.sa_hz is not None)
+                        else None
                     )
-                    if harmonium_follower is not None:
-                        harmonium_follower.update(pt)
-                    new_orns = recognizer.update(trajectory.points, sample_ts)
-                    if new_orns:
-                        detected_ornaments.extend(new_orns)
-                    latest_perf_snap, _ = perf_controller.update(pt, new_orns)
-                    taal_snap = taal_tracker.current if not capture.singer_only else None
-                    # Pass harmonium engine only when live playback is explicitly enabled;
-                    # coordinator silences AI playback strictly when exiting improv/tihai.
-                    active_engine = harmonium_engine if (harmonium_engine is not None and cfg.harmonium.enabled) else None
-                    latest_mukhda_snap, _ = coordinator.update(
-                        sample_ts,
-                        pt,
-                        perf_snap=latest_perf_snap,
-                        taal_state=taal_snap,
-                        sa_hz=latest_tonic.sa_hz,
-                        engine=active_engine,
+                    csv_writer.writerow(
+                        [
+                            f"{elapsed_s:.4f}", int(est.voiced),
+                            f"{est.f0_hz:.3f}", f"{pt.smoothed_f0_hz:.3f}",
+                            f"{est.confidence:.4f}", f"{est.aperiodicity:.4f}",
+                            f"{snap.tonic.sa_hz:.3f}" if snap.tonic.sa_hz is not None else "",
+                            snap.tonic.source, f"{snap.tonic.confidence:.4f}",
+                            sw.display_symbol if sw else "",
+                            sw.swara_name if sw else "",
+                            sw.saptak if sw else "",
+                            f"{pt.raw_cents_from_sa:.2f}" if pt.raw_cents_from_sa is not None else "",
+                            f"{pt.smoothed_cents_from_sa:.2f}" if pt.smoothed_cents_from_sa is not None else "",
+                            f"{pt.velocity_cents_per_s:.1f}",
+                            f"{sw.deviation_cents:.2f}" if sw else "",
+                            new_orns[-1].kind if new_orns else "",
+                            f"{est.rms_dbfs:.2f}",
+                            int(snap.singer_level.clipped) if snap.singer_level else 0,
+                            f"{t_lv.rms_dbfs:.2f}" if t_lv else "",
+                            int(t_lv.is_active) if t_lv else "",
+                            int(t_lv.energy_spike) if t_lv else "",
+                            f"{est.dsp_time_ms:.3f}",
+                        ]
                     )
-                    orn_label = new_orns[-1].kind if new_orns else ""
-                    if est.voiced and latest_tonic.sa_hz is not None:
-                        latest_swara = swara_mapper.map_frequency(pt.smoothed_f0_hz, latest_tonic.sa_hz)
-                    else:
-                        latest_swara = None
-                    if csv_writer is not None:
-                        csv_writer.writerow(
-                            [
-                                f"{elapsed_s:.4f}",
-                                int(est.voiced),
-                                f"{est.f0_hz:.3f}",
-                                f"{pt.smoothed_f0_hz:.3f}",
-                                f"{est.confidence:.4f}",
-                                f"{est.aperiodicity:.4f}",
-                                f"{latest_tonic.sa_hz:.3f}" if latest_tonic.sa_hz is not None else "",
-                                latest_tonic.source,
-                                f"{latest_tonic.confidence:.4f}",
-                                latest_swara.display_symbol if latest_swara else "",
-                                latest_swara.swara_name if latest_swara else "",
-                                latest_swara.saptak if latest_swara else "",
-                                f"{pt.raw_cents_from_sa:.2f}" if pt.raw_cents_from_sa is not None else "",
-                                f"{pt.smoothed_cents_from_sa:.2f}" if pt.smoothed_cents_from_sa is not None else "",
-                                f"{pt.velocity_cents_per_s:.1f}",
-                                f"{latest_swara.deviation_cents:.2f}" if latest_swara else "",
-                                orn_label,
-                                f"{est.rms_dbfs:.2f}",
-                                int(latest_singer_level.clipped),
-                                f"{t_lv.rms_dbfs:.2f}" if t_lv else "",
-                                int(t_lv.is_active) if t_lv else "",
-                                int(t_lv.energy_spike) if t_lv else "",
-                                f"{est.dsp_time_ms:.3f}",
-                            ]
-                        )
 
         if not capture.singer_only:
             tabla_chunk, _, _ = capture.tabla_buffer.read_all()
-            if tabla_chunk.size > 0:
-                latest_tabla = tabla_monitor.push_samples(tabla_chunk)
-                for st in tabla_strokes.push_samples(tabla_chunk):
-                    taal_tracker.on_stroke(st)
-            taal_tracker.advance(elapsed_s)
+            session.process_tabla_chunk(tabla_chunk, elapsed_s=elapsed_s)
 
     try:
         if use_rich and rich_live_cls is not None:
@@ -874,24 +752,25 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
                     elapsed = time.perf_counter() - start_time
                     _poll_once(elapsed)
                     if elapsed - last_display >= refresh_interval:
+                        snap = session.snapshot(elapsed)
                         live.update(
                             build_rich_renderable(
                                 elapsed,
-                                latest_pitch,
-                                latest_singer_level,
-                                latest_tabla,
+                                snap.pitch,
+                                snap.singer_level,
+                                snap.tabla_monitor,
                                 capture.diagnostics(),
-                                pipeline.latency_stats(),
-                                tonic=latest_tonic,
-                                swara=latest_swara,
-                                trajectory=trajectory,
-                                ornaments=detected_ornaments,
-                                harmonium_state=harmonium_engine.state() if harmonium_engine else None,
+                                snap.latency,
+                                tonic=snap.tonic,
+                                swara=snap.swara,
+                                trajectory=session.trajectory,
+                                ornaments=session.ornaments,
+                                harmonium_state=snap.harmonium_state,
                                 output_diag=harmonium_output.diagnostics() if harmonium_output else None,
-                                perf_state=latest_perf_snap,
-                                taal_tracker=taal_tracker if not capture.singer_only else None,
-                                tihai_state=coordinator.tihai_scheduler.state,
-                                mukhda_state=latest_mukhda_snap,
+                                perf_state=snap.perf,
+                                taal_tracker=session.taal_tracker if not capture.singer_only else None,
+                                tihai_state=session.coordinator.tihai_scheduler.state,
+                                mukhda_state=snap.mukhda,
                             )
                         )
                         last_display = elapsed
@@ -907,16 +786,17 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
                 elapsed = time.perf_counter() - start_time
                 _poll_once(elapsed)
                 if elapsed - last_display >= plain_interval:
+                    snap = session.snapshot(elapsed)
                     print(
                         format_plain_line(
                             elapsed,
-                            latest_pitch,
-                            latest_singer_level,
-                            latest_tabla,
+                            snap.pitch,
+                            snap.singer_level,
+                            snap.tabla_monitor,
                             capture.diagnostics(),
-                            pipeline.latency_stats(),
-                            tonic=latest_tonic,
-                            swara=latest_swara,
+                            snap.latency,
+                            tonic=snap.tonic,
+                            swara=snap.swara,
                         ),
                         flush=True,
                     )
@@ -936,8 +816,9 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
         capture.stop()
         if csv_file is not None:
             csv_file.close()
-        _print_summary(total_elapsed, capture, pipeline, tabla_monitor, tonic_detector)
-        print(f"Ornaments seen:  {len(detected_ornaments)}")
+        _print_summary(total_elapsed, capture, session.pipeline, session.tabla_monitor, session.tonic_detector)
+        print(f"Ornaments seen:  {len(session.ornaments)}")
+        print(f"Tabla strokes:   {session.taal_tracker.current.stroke_count}")
         if out_diag is not None:
             print(
                 f"Harmonium out:   [{out_diag.device_index}] {out_diag.device_name} | "
@@ -949,12 +830,12 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
             print(f"Saved CSV log to: {args.record_csv}")
         if args.plot_trajectory:
             out = save_trajectory_plot(
-                trajectory.points,
-                detected_ornaments,
+                session.trajectory.points,
+                session.ornaments,
                 args.plot_trajectory,
                 title="Live Vocal Pitch Trajectory & Ornaments",
                 tuning=cfg.music.tuning,
-                sa_hz=latest_tonic.sa_hz,
+                sa_hz=session.tonic_detector.current.sa_hz,
             )
             print(f"Saved trajectory plot to: {out}")
     return 0

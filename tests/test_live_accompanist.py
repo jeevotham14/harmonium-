@@ -228,16 +228,52 @@ def test_real_keys_mode_uses_unmodified_discrete_real_samples() -> None:
     # Inject a 1-frame glitch (should be ignored completely — zero fluctuation!)
     acc.update(_pt(0.32, 246.94))
 
-    # Sing G3 (196.0 Hz, MIDI 55) steadily for 5 frames -> clean note_off(48), note_on(55, override=None)
-    for i in range(5):
+    # Sing G3 (196.0 Hz, MIDI 55) steadily -> clean note_off(48), note_on(55, override=None)
+    for i in range(14):
         acc.update(_pt(0.35 + i * 0.02, 196.0))
-    # Sing high A4 (440 Hz, above E4=64) steadily for 5 frames -> octave-folds into A3 (MIDI 57)
-    for i in range(5):
-        acc.update(_pt(0.65 + i * 0.02, 440.0))
+    # Sing high A4 (440 Hz, above E4=64) steadily -> octave-folds into A3 (MIDI 57)
+    for i in range(14):
+        acc.update(_pt(0.75 + i * 0.02, 440.0))
 
     assert not any(c[0] == "cont_on" for c in calls), "real_keys must never wobble via continuous pitch!"
     note_ons = [(m, ov) for kind, m, ov in calls if kind == "on"]
     assert note_ons == [(48, None), (55, None), (57, None)]
+
+
+def test_real_keys_stops_pa_ma_pa_ma_oscillation_but_follows_real_variation() -> None:
+    """Holding right on the Pa/F# crack with ±50c wobble must stay locked (no pa-ma-pa-ma)."""
+    calls: list[int] = []
+
+    class _Spy:
+        def note_on(self, midi_note: int, velocity: float = 0.8, freq_hz_override=None) -> None:
+            calls.append(midi_note)
+
+        def note_off(self, midi_note: int) -> None:
+            pass
+
+        def set_continuous_pitch(self, freq_hz: float, gate: bool, velocity: float = 0.8) -> None:
+            pass
+
+        def set_bellows(self, pressure: float) -> None:
+            pass
+
+    acc = LiveAccompanist(_Spy(), mode="real_keys", raga="yaman", enable_drone=False, onset_confirm_frames=2)
+    # 1. Establish Pa (G3 = 196.0 Hz, MIDI 55)
+    for i in range(12):
+        acc.update(_pt(i * 0.015, 196.0))
+    assert calls == [55]
+
+    # 2. Singer stops/holds with ±48c wobble sitting right between G3 (196 Hz) and F#3 (185 Hz)
+    for i in range(80):
+        hz = 196.0 * (2.0 ** ((-35.0 + 48.0 * math.sin(i * 0.7)) / 1200.0))
+        acc.update(_pt(0.20 + i * 0.015, hz))
+    # Must NEVER ping-pong Pa->ma->Pa->ma!
+    assert calls == [55], f"Expected rock-steady Pa [55], got ping-pong {calls}"
+
+    # 3. Now singer DELIBERATELY moves down to Ma (F3 = 174.61 Hz, MIDI 53) and holds it
+    for i in range(20):
+        acc.update(_pt(1.50 + i * 0.015, 174.61))
+    assert calls == [55, 53], f"Expected deliberate Pa->ma [55, 53], got {calls}"
 
 
 def test_pure_real_keys_never_hijacked_during_pause_and_output_cb_safe() -> None:

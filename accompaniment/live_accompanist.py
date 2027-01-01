@@ -98,9 +98,11 @@ class LiveAccompanist:
         self._last_voiced_t: Optional[float] = None
         self._last_freq_hz = 0.0
         self._lead_key: Optional[int] = None
+        self._prev_lead_key: Optional[int] = None
         self._lead_key_since_s: float = 0.0
         self._cand_key: Optional[int] = None
         self._cand_key_streak: int = 0
+        self._real_key_hz_buf: deque[float] = deque(maxlen=16)  # ~93 ms median window
         self._support_key: Optional[int] = None
         self._support_swara: Optional[str] = None
         self._support_since_s: float = 0.0
@@ -201,6 +203,8 @@ class LiveAccompanist:
         self._recent_cents.clear()
         self._recent_swaras.clear()
         self._recent_raw_hz.clear()
+        self._real_key_hz_buf.clear()
+        self._prev_lead_key = None
         self._cand_key = None
         self._cand_key_streak = 0
         self._last_voiced_t = None
@@ -420,7 +424,7 @@ class LiveAccompanist:
             self._recent_cents.append((now_s, cents_from_sa))
             direction = self._melodic_direction(now_s)
 
-            # ---- MODE C: REAL HARMONIUM KEYS (rock-steady 1:1 real WAV samples, zero fluctuation!) ----
+            # ---- MODE C: REAL HARMONIUM KEYS (rock-steady, zero pa-ma-pa-ma ping-pong!) ----
             if self.mode == "real_keys":
                 if self._cont_active:
                     self.engine.set_continuous_pitch(self._last_freq_hz, gate=False)
@@ -430,7 +434,13 @@ class LiveAccompanist:
                     self.engine.set_bellows(1.0)
 
                 safe_hz = self._safe_harmonium_hz(point.smoothed_f0_hz)
-                target_midi = int(round(69.0 + 12.0 * math.log2(max(safe_hz, 25.0) / 440.0)))
+                # Use the median of recent voiced frames (~90 ms) so vibrato, shruti drift,
+                # and trailing-breath sags NEVER flip between adjacent keys!
+                self._real_key_hz_buf.append(safe_hz)
+                stable_vals = sorted(self._real_key_hz_buf)
+                med_hz = stable_vals[len(stable_vals) // 2]
+
+                target_midi = int(round(69.0 + 12.0 * math.log2(max(med_hz, 25.0) / 440.0)))
                 # Octave-fold cleanly into warm real recorded vocal keys C2 (36) .. E4 (64)
                 while target_midi > 64:
                     target_midi -= 12
@@ -438,7 +448,6 @@ class LiveAccompanist:
                     target_midi += 12
                 key_hz = 440.0 * (2.0 ** ((target_midi - 69.0) / 12.0))
 
-                # Require a steady candidate key streak (4 frames ~23ms) so 1-frame glitches never flip keys
                 if target_midi == self._cand_key:
                     self._cand_key_streak += 1
                 else:
@@ -452,15 +461,21 @@ class LiveAccompanist:
                         switch_ok = True
                 elif target_midi != self._lead_key:
                     held_s = now_s - self._lead_key_since_s
-                    if held_s >= 0.16 and self._cand_key_streak >= 4:
-                        prev_hz = 440.0 * (2.0 ** ((self._lead_key - 69.0) / 12.0))
-                        dist_prev = abs(1200.0 * math.log2(max(safe_hz, 25.0) / prev_hz))
-                        if dist_prev >= 75.0:  # Clear deliberate move past midpoint + 25c hysteresis
-                            switch_ok = True
+                    prev_hz = 440.0 * (2.0 ** ((self._lead_key - 69.0) / 12.0))
+                    dist_prev = abs(1200.0 * math.log2(max(med_hz, 25.0) / prev_hz))
+                    # Anti ping-pong guard: reversing straight back to the previous key
+                    # (e.g. Pa -> ma -> Pa) within 0.6s requires a clear full-note move!
+                    is_ping_pong = (target_midi == self._prev_lead_key) and (held_s < 0.60)
+                    req_dist = 105.0 if is_ping_pong else 88.0
+                    req_streak = 10 if is_ping_pong else 6
+                    req_hold = 0.22 if is_ping_pong else 0.14
+                    if held_s >= req_hold and self._cand_key_streak >= req_streak and dist_prev >= req_dist:
+                        switch_ok = True
 
                 if switch_ok:
                     if self._lead_key is not None:
                         self.engine.note_off(self._lead_key)
+                        self._prev_lead_key = self._lead_key
                     # Steady calm volume (no pumping/fluctuation on every key hit!)
                     steady_vel = max(0.30, min(0.92, 0.82 * self.volume_scale))
                     self.engine.note_on(target_midi, velocity=steady_vel, freq_hz_override=None)
@@ -594,6 +609,8 @@ class LiveAccompanist:
             and self._last_freq_hz > 25.0
         )
         if not still_holding:
+            self._real_key_hz_buf.clear()
+            self._prev_lead_key = None
             self.release_melodic_voices()
             # Keep soft drone breathing during short pauses (< 1.5s) for continuous musical bed
             if self._last_voiced_t is None or (now_s - self._last_voiced_t) > 1.5:

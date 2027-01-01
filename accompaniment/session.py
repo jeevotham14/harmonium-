@@ -32,6 +32,7 @@ from audio.level_meter import LevelMeter, LevelMetrics
 from config.settings import AppConfig
 from harmonium.follower import HarmoniumFollower
 from harmonium.synth import HarmoniumEngine, HarmoniumState
+from .live_accompanist import AccompanimentMode, LiveAccompanimentStatus, LiveAccompanist
 from mukhda.coordinator import CoordinatorEvent, CoordinatorSnapshot, PerformanceCoordinator
 from mukhda.profile import MukhdaProfile, load_mukhda
 from music.ornaments import OrnamentEvent, OrnamentRecognizer
@@ -58,8 +59,9 @@ class SessionSnapshot:
     taal: TaalState
     perf: Optional[PerformanceSnapshot]
     mukhda: Optional[CoordinatorSnapshot]
-    harmonium_owner: str          # 'follower', 'coordinator', or 'off'
+    harmonium_owner: str          # 'live_sathi', 'melody_follow', 'coordinator', or 'off'
     harmonium_state: Optional[HarmoniumState]
+    live_accompaniment: Optional[LiveAccompanimentStatus]
     ornament_count: int
     stroke_count: int
     latency: LatencyStats
@@ -165,6 +167,21 @@ class AccompanistSession:
             if self.engine is not None
             else None
         )
+        # Simultaneous live accompanist (plays WHILE the singer is singing!)
+        self.live_accompanist: Optional[LiveAccompanist] = (
+            LiveAccompanist(
+                self.engine,
+                mode=cfg.harmonium.accompaniment_mode,  # type: ignore[arg-type]
+                raga=cfg.raga.name,
+                tuning=cfg.music.tuning,
+                tonic_hz=cfg.music.tonic_hz,
+                enable_drone=cfg.harmonium.enable_drone,
+                min_confidence=max(cfg.pitch.min_confidence, 0.60),
+                onset_confirm_frames=2,
+            )
+            if self.engine is not None
+            else None
+        )
 
         # Phase 5: Phrase / pause & turn-taking state controller
         self.phrase_detector = VocalPhraseDetector(
@@ -230,6 +247,7 @@ class AccompanistSession:
         self._latest_point: Optional[TrajectoryPoint] = None
         self._latest_perf: Optional[PerformanceSnapshot] = None
         self._latest_mukhda: Optional[CoordinatorSnapshot] = None
+        self._latest_live_status: Optional[LiveAccompanimentStatus] = None
         self._ornaments: deque[OrnamentEvent] = deque(maxlen=256)
         self._strokes: deque[TablaStroke] = deque(maxlen=512)
         self._coordinator_events: deque[CoordinatorEvent] = deque(maxlen=256)
@@ -250,6 +268,8 @@ class AccompanistSession:
         raga = get_raga(raga_key)
         self.cfg.raga.name = raga.key
         self.coordinator.raga_key = raga.key
+        if self.live_accompanist is not None:
+            self.live_accompanist.set_raga(raga.key)
         from raga.improviser import RagaImproviser
         from tihai.generator import TihaiGenerator
 
@@ -264,18 +284,32 @@ class AccompanistSession:
             tuning=self.cfg.music.tuning,
         )
 
+    def set_accompaniment_mode(self, mode: AccompanimentMode) -> None:
+        self.cfg.harmonium.accompaniment_mode = mode
+        if self.live_accompanist is not None:
+            self.live_accompanist.set_mode(mode)
+
+    def set_drone_enabled(self, enabled: bool) -> None:
+        self.cfg.harmonium.enable_drone = bool(enabled)
+        if self.live_accompanist is not None:
+            self.live_accompanist.set_drone_enabled(enabled)
+
     def set_tonic_override(self, spec: Optional[str]) -> None:
         if spec is None or not str(spec).strip():
             self.cfg.music.tonic_hz = None
             self.tonic_detector.clear_manual_tonic()
             if self.follower is not None:
                 self.follower.tonic_hz = None
+            if self.live_accompanist is not None:
+                self.live_accompanist.tonic_hz = None
         else:
             hz = parse_tonic_spec(str(spec))
             self.cfg.music.tonic_hz = hz
             self.tonic_detector.set_manual_tonic(hz)
             if self.follower is not None:
                 self.follower.tonic_hz = hz
+            if self.live_accompanist is not None:
+                self.live_accompanist.tonic_hz = hz
         self._latest_tonic = self.tonic_detector.current
 
     def set_mukhda_notation(self, notation: Optional[str], bpm: float = 110.0) -> None:
@@ -305,12 +339,15 @@ class AccompanistSession:
         self.coordinator.reset()
         if self.follower is not None:
             self.follower.reset()
+        if self.live_accompanist is not None:
+            self.live_accompanist.reset()
         self._frame_idx = 0
         self._latest_pitch = None
         self._latest_swara = None
         self._latest_point = None
         self._latest_perf = None
         self._latest_mukhda = None
+        self._latest_live_status = None
         self._ornaments.clear()
         self._strokes.clear()
         self._coordinator_events.clear()
@@ -371,19 +408,25 @@ class AccompanistSession:
                 self._coordinator_events.extend(new_cevs)
 
             coord_owns = self._latest_mukhda.stage in ("AI_IMPROVISING", "AI_TIHAI", "SAM_LANDING")
-            if self.harmonium_active and self.follower is not None:
+            if self.harmonium_active and self.live_accompanist is not None:
                 if coord_owns:
-                    # Suppress follower completely while coordinator drives improv/tihai
+                    # Pause simultaneous voices cleanly while coordinator plays pause improv/tihai
+                    if self._owner != "coordinator":
+                        self.live_accompanist.set_enabled(False)
                     self._owner = "coordinator"
                 else:
                     if self._owner == "coordinator":
-                        # Smooth handback from AI turn to vocal following
-                        self.follower._active_key = None
-                        self.follower._prev_freq_hz = None
-                        self.follower._voiced_streak = 0
-                    self._owner = "follower"
-                    self.follower.tonic_hz = self._latest_tonic.sa_hz
-                    self.follower.update(pt)
+                        self.live_accompanist.set_enabled(True)
+                    self._owner = (
+                        "melody_follow"
+                        if self.live_accompanist.mode == "melody_following"
+                        else "live_sathi"
+                    )
+                    self._latest_live_status = self.live_accompanist.update(
+                        pt,
+                        sa_hz=self._latest_tonic.sa_hz,
+                        taal_state=taal_snap,
+                    )
             else:
                 self._owner = "off"
 
@@ -429,6 +472,7 @@ class AccompanistSession:
             mukhda=self._latest_mukhda,
             harmonium_owner=self._owner,
             harmonium_state=self.engine.state() if self.engine is not None else None,
+            live_accompaniment=self._latest_live_status,
             ornament_count=self._ornament_total,
             stroke_count=self._stroke_total,
             latency=self.pipeline.latency_stats(),

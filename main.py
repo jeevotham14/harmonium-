@@ -22,6 +22,7 @@ from typing import Optional
 import numpy as np
 
 from accompaniment.phrase_detector import VocalPhraseDetector
+from accompaniment.realtime_runner import RealtimeAudioEngine
 from accompaniment.session import AccompanistSession, create_harmonium_engine
 from accompaniment.state_controller import PerformanceSnapshot, PerformanceStateController
 from audio.capture import DualAudioCapture
@@ -164,6 +165,18 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("hybrid", "continuous", "keyboard"),
         default=None,
         help="Harmonium playing mode: 'hybrid' (unquantized natural, default), 'continuous', or 'keyboard' (Just-Intonation keys).",
+    )
+    parser.add_argument(
+        "--accompaniment-mode",
+        type=str,
+        choices=("melody_following", "intelligent_accompaniment"),
+        default=None,
+        help="Live simultaneous mode: 'intelligent_accompaniment' (sathi, default) or 'melody_following'.",
+    )
+    parser.add_argument(
+        "--no-drone",
+        action="store_true",
+        help="Disable soft mandra Sa drone pedal during simultaneous accompaniment.",
     )
     parser.add_argument(
         "--harmonium-samples",
@@ -314,6 +327,10 @@ def apply_overrides(cfg: AppConfig, args: argparse.Namespace) -> AppConfig:
         cfg.harmonium.enabled = True
     if args.harmonium_mode is not None:
         cfg.harmonium.mode = args.harmonium_mode
+    if args.accompaniment_mode is not None:
+        cfg.harmonium.accompaniment_mode = args.accompaniment_mode
+    if args.no_drone:
+        cfg.harmonium.enable_drone = False
     if args.harmonium_samples is not None:
         cfg.harmonium.sample_dir = args.harmonium_samples
     if args.harmonium_register is not None:
@@ -681,119 +698,111 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
         else:
             rich_live_cls = Live
 
+    def _record_rows(elapsed_s: float, snap, rows) -> None:
+        if csv_writer is None:
+            return
+        t_lv = snap.tabla_monitor.level if snap.tabla_monitor is not None else None
+        for est, pt, new_orns in rows:
+            sw = (
+                session.swara_mapper.map_frequency(pt.smoothed_f0_hz, snap.tonic.sa_hz)
+                if (est.voiced and snap.tonic.sa_hz is not None)
+                else None
+            )
+            csv_writer.writerow(
+                [
+                    f"{elapsed_s:.4f}", int(est.voiced),
+                    f"{est.f0_hz:.3f}", f"{pt.smoothed_f0_hz:.3f}",
+                    f"{est.confidence:.4f}", f"{est.aperiodicity:.4f}",
+                    f"{snap.tonic.sa_hz:.3f}" if snap.tonic.sa_hz is not None else "",
+                    snap.tonic.source, f"{snap.tonic.confidence:.4f}",
+                    sw.display_symbol if sw else "",
+                    sw.swara_name if sw else "",
+                    sw.saptak if sw else "",
+                    f"{pt.raw_cents_from_sa:.2f}" if pt.raw_cents_from_sa is not None else "",
+                    f"{pt.smoothed_cents_from_sa:.2f}" if pt.smoothed_cents_from_sa is not None else "",
+                    f"{pt.velocity_cents_per_s:.1f}",
+                    f"{sw.deviation_cents:.2f}" if sw else "",
+                    new_orns[-1].kind if new_orns else "",
+                    f"{est.rms_dbfs:.2f}",
+                    int(snap.singer_level.clipped) if snap.singer_level else 0,
+                    f"{t_lv.rms_dbfs:.2f}" if t_lv else "",
+                    int(t_lv.is_active) if t_lv else "",
+                    int(t_lv.energy_spike) if t_lv else "",
+                    f"{est.dsp_time_ms:.3f}",
+                ]
+            )
+
+    refresh_interval = 1.0 / cfg.monitor.refresh_hz
+    plain_interval = cfg.monitor.plain_log_interval_s
+    last_display = 0.0
+
+    rt_engine = RealtimeAudioEngine(
+        capture=capture,
+        session=session,
+        harmonium_output=harmonium_output,
+        poll_interval_s=0.002,
+        record_callback=_record_rows if csv_writer is not None else None,
+    )
     try:
-        capture.start()
-        if harmonium_output is not None:
-            harmonium_output.start()
+        rt_engine.start(start_hardware=True)
     except Exception as exc:
-        capture.stop()
-        if harmonium_output is not None:
-            harmonium_output.stop()
+        rt_engine.stop(stop_hardware=True)
         if csv_file is not None:
             csv_file.close()
         print(f"ERROR: {exc}", file=sys.stderr)
         print("Tip: Run `python main.py --list-devices` to inspect available audio devices.", file=sys.stderr)
         return 1
 
-    start_time = time.perf_counter()
-    refresh_interval = 1.0 / cfg.monitor.refresh_hz
-    plain_interval = cfg.monitor.plain_log_interval_s
-    last_display = 0.0
-
-    def _poll_once(elapsed_s: float) -> None:
-        singer_chunk, singer_ts, _ = capture.singer_buffer.read_all()
-        if singer_chunk.size > 0:
-            rows = session.process_singer_chunk(
-                singer_chunk,
-                capture_timestamp=singer_ts,
-                tabla_enabled=(not capture.singer_only),
-            )
-            if csv_writer is not None and rows:
-                snap = session.snapshot(elapsed_s)
-                t_lv = snap.tabla_monitor.level if snap.tabla_monitor is not None else None
-                for est, pt, new_orns in rows:
-                    sw = (
-                        session.swara_mapper.map_frequency(pt.smoothed_f0_hz, snap.tonic.sa_hz)
-                        if (est.voiced and snap.tonic.sa_hz is not None)
-                        else None
-                    )
-                    csv_writer.writerow(
-                        [
-                            f"{elapsed_s:.4f}", int(est.voiced),
-                            f"{est.f0_hz:.3f}", f"{pt.smoothed_f0_hz:.3f}",
-                            f"{est.confidence:.4f}", f"{est.aperiodicity:.4f}",
-                            f"{snap.tonic.sa_hz:.3f}" if snap.tonic.sa_hz is not None else "",
-                            snap.tonic.source, f"{snap.tonic.confidence:.4f}",
-                            sw.display_symbol if sw else "",
-                            sw.swara_name if sw else "",
-                            sw.saptak if sw else "",
-                            f"{pt.raw_cents_from_sa:.2f}" if pt.raw_cents_from_sa is not None else "",
-                            f"{pt.smoothed_cents_from_sa:.2f}" if pt.smoothed_cents_from_sa is not None else "",
-                            f"{pt.velocity_cents_per_s:.1f}",
-                            f"{sw.deviation_cents:.2f}" if sw else "",
-                            new_orns[-1].kind if new_orns else "",
-                            f"{est.rms_dbfs:.2f}",
-                            int(snap.singer_level.clipped) if snap.singer_level else 0,
-                            f"{t_lv.rms_dbfs:.2f}" if t_lv else "",
-                            int(t_lv.is_active) if t_lv else "",
-                            int(t_lv.energy_spike) if t_lv else "",
-                            f"{est.dsp_time_ms:.3f}",
-                        ]
-                    )
-
-        if not capture.singer_only:
-            tabla_chunk, _, _ = capture.tabla_buffer.read_all()
-            session.process_tabla_chunk(tabla_chunk, elapsed_s=elapsed_s)
-
     try:
         if use_rich and rich_live_cls is not None:
             with rich_live_cls(refresh_per_second=int(max(1, round(cfg.monitor.refresh_hz)))) as live:
                 while True:
-                    elapsed = time.perf_counter() - start_time
-                    _poll_once(elapsed)
+                    elapsed = rt_engine.elapsed_s
                     if elapsed - last_display >= refresh_interval:
-                        snap = session.snapshot(elapsed)
+                        snap = rt_engine.latest_snapshot() or session.snapshot(elapsed)
                         live.update(
                             build_rich_renderable(
                                 elapsed,
                                 snap.pitch,
                                 snap.singer_level,
                                 snap.tabla_monitor,
-                                capture.diagnostics(),
+                                rt_engine.capture_diagnostics(),
                                 snap.latency,
                                 tonic=snap.tonic,
                                 swara=snap.swara,
                                 trajectory=session.trajectory,
                                 ornaments=session.ornaments,
                                 harmonium_state=snap.harmonium_state,
-                                output_diag=harmonium_output.diagnostics() if harmonium_output else None,
+                                output_diag=rt_engine.output_diagnostics(),
                                 perf_state=snap.perf,
                                 taal_tracker=session.taal_tracker if not capture.singer_only else None,
                                 tihai_state=session.coordinator.tihai_scheduler.state,
                                 mukhda_state=snap.mukhda,
+                                live_accomp=snap.live_accompaniment,
+                                worker_stats=rt_engine.worker_stats(),
                             )
                         )
                         last_display = elapsed
                     if args.duration is not None and elapsed >= args.duration:
                         break
-                    time.sleep(0.004)
+                    time.sleep(0.015)
         else:
             print(
-                f"Started capture in '{capture.mode}' mode ({cfg.audio.sample_rate} Hz). "
+                f"Started concurrent capture in '{capture.mode}' mode "
+                f"(mode={cfg.harmonium.accompaniment_mode}, {cfg.audio.sample_rate} Hz). "
                 "Press Ctrl+C to stop."
             )
             while True:
-                elapsed = time.perf_counter() - start_time
-                _poll_once(elapsed)
+                elapsed = rt_engine.elapsed_s
                 if elapsed - last_display >= plain_interval:
-                    snap = session.snapshot(elapsed)
+                    snap = rt_engine.latest_snapshot() or session.snapshot(elapsed)
                     print(
                         format_plain_line(
                             elapsed,
                             snap.pitch,
                             snap.singer_level,
                             snap.tabla_monitor,
-                            capture.diagnostics(),
+                            rt_engine.capture_diagnostics(),
                             snap.latency,
                             tonic=snap.tonic,
                             swara=snap.swara,
@@ -803,22 +812,20 @@ def run_live(cfg: AppConfig, args: argparse.Namespace) -> int:
                     last_display = elapsed
                 if args.duration is not None and elapsed >= args.duration:
                     break
-                time.sleep(0.004)
+                time.sleep(0.015)
     except KeyboardInterrupt:
         pass
     finally:
-        total_elapsed = time.perf_counter() - start_time
-        if harmonium_output is not None:
-            out_diag = harmonium_output.diagnostics()
-            harmonium_output.stop()
-        else:
-            out_diag = None
-        capture.stop()
+        out_diag = rt_engine.output_diagnostics()
+        w_stats = rt_engine.worker_stats()
+        total_elapsed = rt_engine.stop(stop_hardware=True)
         if csv_file is not None:
             csv_file.close()
         _print_summary(total_elapsed, capture, session.pipeline, session.tabla_monitor, session.tonic_detector)
-        print(f"Ornaments seen:  {len(session.ornaments)}")
-        print(f"Tabla strokes:   {session.taal_tracker.current.stroke_count}")
+        print(f"Accomp mode:     {cfg.harmonium.accompaniment_mode} (drone={'on' if cfg.harmonium.enable_drone else 'off'})")
+        print(f"Worker thread:   iters={w_stats.iterations} | avg={w_stats.loop_mean_ms:.2f}ms | p95={w_stats.loop_p95_ms:.2f}ms | max={w_stats.loop_max_ms:.2f}ms | err={w_stats.last_error}")
+        print(f"Ornaments seen:  {session.snapshot(total_elapsed).ornament_count}")
+        print(f"Tabla strokes:   {session.snapshot(total_elapsed).stroke_count}")
         if out_diag is not None:
             print(
                 f"Harmonium out:   [{out_diag.device_index}] {out_diag.device_name} | "

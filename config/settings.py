@@ -153,6 +153,8 @@ class TrajectoryConfig:
 class HarmoniumConfig:
     enabled: bool = False
     mode: str = "hybrid"
+    accompaniment_mode: str = "intelligent_accompaniment"
+    enable_drone: bool = True
     output_device: DeviceRef = None
     sample_dir: Optional[str] = None
     register: str = "coupled_bm"
@@ -170,6 +172,11 @@ class HarmoniumConfig:
         if self.mode not in {"hybrid", "continuous", "keyboard"}:
             raise ValueError(
                 f"harmonium.mode must be 'hybrid', 'continuous', or 'keyboard', got {self.mode!r}"
+            )
+        if self.accompaniment_mode not in {"melody_following", "intelligent_accompaniment"}:
+            raise ValueError(
+                "harmonium.accompaniment_mode must be 'melody_following' or "
+                f"'intelligent_accompaniment', got {self.accompaniment_mode!r}"
             )
         valid_regs = {"bass", "male", "female", "coupled_bm", "coupled_mf", "coupled_all"}
         if self.register not in valid_regs:

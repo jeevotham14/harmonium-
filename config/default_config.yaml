@@ -48,6 +48,8 @@ trajectory:
 harmonium:
   enabled: false            # Enable live audio output (--play-harmonium)
   mode: hybrid              # 'hybrid' (unquantized natural tracking), 'continuous', or 'keyboard' (Just-Intonation keys)
+  accompaniment_mode: intelligent_accompaniment  # 'melody_following' or 'intelligent_accompaniment'
+  enable_drone: true        # Gentle mandra Sa pedal support during simultaneous accompaniment
   output_device: null       # Device index, name substring, or null for default output
   sample_dir: null          # Optional folder of real harmonium note WAVs (C3.wav, C#3.wav, ...)
   register: coupled_bm      # bass, male, female, coupled_bm, coupled_mf, coupled_all

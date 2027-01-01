@@ -77,7 +77,14 @@ start_matra = st.sidebar.slider("Tihai Start Matra", min_value=1, max_value=16, 
 
 st.sidebar.divider()
 st.sidebar.header("Harmonium Controls")
-h_mode = st.sidebar.selectbox("Playing Mode", options=["hybrid", "continuous", "keyboard"], index=0)
+accomp_mode = st.sidebar.selectbox(
+    "Live Performance Mode",
+    options=["intelligent_accompaniment", "melody_following"],
+    index=0,
+    format_func=lambda m: "Intelligent Accompaniment (Sathi)" if m == "intelligent_accompaniment" else "Melody Following",
+)
+enable_drone = st.sidebar.checkbox("Mandra Sa Drone Support", value=True)
+h_mode = st.sidebar.selectbox("Synth Glide Mode", options=["hybrid", "continuous", "keyboard"], index=0)
 h_reg = st.sidebar.selectbox("Synth Register (fallback)", options=sorted(REGISTERS.keys()), index=sorted(REGISTERS.keys()).index("coupled_bm"))
 h_vol = st.sidebar.slider("Volume", min_value=0.0, max_value=1.0, value=0.65, step=0.05)
 
@@ -96,6 +103,8 @@ def _build_cfg():
     cfg.taal.name = taal_key
     cfg.music.tuning = tuning
     cfg.harmonium.mode = h_mode
+    cfg.harmonium.accompaniment_mode = accomp_mode
+    cfg.harmonium.enable_drone = enable_drone
     cfg.harmonium.register = h_reg
     cfg.harmonium.volume = h_vol
     cfg.mukhda.notation = mukhda_notation.strip() or None
@@ -139,9 +148,11 @@ with tab_overview:
         )
         st.markdown("**Launch Real-Time Audio Loop (CLI)**")
         sa_flag = f"--tonic {tonic_str}" if (tonic_mode == "Manual" and tonic_str.strip()) else ""
+        drone_flag = "" if enable_drone else "--no-drone"
         st.code(
-            f'python main.py --raga {raga_key} --taal {taal_key} {sa_flag} '
-            f'--mukhda "{mukhda_notation}" --harmonium-mode {h_mode} --play-harmonium',
+            f'python main.py --accompaniment-mode {accomp_mode} {drone_flag} '
+            f'--raga {raga_key} --taal {taal_key} {sa_flag} '
+            f'--mukhda "{mukhda_notation}" --play-harmonium',
             language="powershell",
         )
         st.caption(

@@ -163,7 +163,7 @@ def test_full_10_phase_dual_stream_integration() -> None:
     assert final.ornament_count >= 1, "Expected at least one detected meend ornament"
     # 5. Harmonium audio output healthy & non-clipping + single-owner switching
     assert 0.05 < max_abs_audio <= 0.99
-    assert "follower" in owners_seen
+    assert ("live_sathi" in owners_seen) or ("melody_follow" in owners_seen)
     assert "coordinator" in owners_seen
     # 7. Tabla stroke detection & Teentaal tempo lock near 120 BPM
     assert final.stroke_count >= 24

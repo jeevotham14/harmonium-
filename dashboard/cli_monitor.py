@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from typing import Optional
 
+from accompaniment.live_accompanist import LiveAccompanimentStatus
 from accompaniment.phrase_detector import PhraseDetectorState
+from accompaniment.realtime_runner import WorkerStats
 from accompaniment.state_controller import PerformanceSnapshot
 from audio.capture import DualCaptureDiagnostics
 from audio.level_meter import LevelMetrics
@@ -127,8 +129,10 @@ def build_rich_renderable(
     taal_tracker: Optional[TaalTracker] = None,
     tihai_state: Optional[TihaiSchedulerState] = None,
     mukhda_state: Optional[CoordinatorSnapshot] = None,
+    live_accomp: Optional[LiveAccompanimentStatus] = None,
+    worker_stats: Optional[WorkerStats] = None,
 ):
-    """Build a flicker-free Rich layout table for Phases 1-9 monitoring."""
+    """Build a flicker-free Rich layout table for live simultaneous accompaniment."""
     if Table is None or Panel is None or Text is None:
         return format_plain_line(
             elapsed_s, pitch, singer_level, tabla, diag, latency, tonic=tonic, swara=swara
@@ -392,6 +396,29 @@ def build_rich_renderable(
         table.add_row("Vocalist / Phrase", p_text)
 
     # Harmonium output status
+    if live_accomp is not None:
+        m_lbl = "MELODY FOLLOW" if live_accomp.mode == "melody_following" else "LIVE SATHI   "
+        a_style = "bold green" if live_accomp.active else "dim"
+        la_text = Text()
+        la_text.append(f"{m_lbl} ", style=a_style)
+        la_text.append(
+            f"| action={live_accomp.action} | dir={live_accomp.melodic_direction} | "
+            f"lead={live_accomp.lead_note_hz:6.2f} Hz"
+        )
+        if live_accomp.support_swara:
+            la_text.append(f" | support={live_accomp.support_swara}", style="cyan")
+        la_text.append(
+            f" | drone={'ON' if live_accomp.drone_active else 'off'} | taal={live_accomp.taal_accent}",
+            style="dim",
+        )
+        if worker_stats is not None:
+            la_text.append(
+                f"\nWorker thread: loop avg={worker_stats.loop_mean_ms:.2f}ms | "
+                f"p95={worker_stats.loop_p95_ms:.2f}ms | max={worker_stats.loop_max_ms:.2f}ms",
+                style="dim",
+            )
+        table.add_row("Live Accompaniment", la_text)
+
     if harmonium_state is None or output_diag is None or not output_diag.enabled:
         h_text = Text("Off (pass --play-harmonium to enable live continuous following)", style="dim")
     else:

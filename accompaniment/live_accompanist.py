@@ -431,10 +431,10 @@ class LiveAccompanist:
 
                 safe_hz = self._safe_harmonium_hz(point.smoothed_f0_hz)
                 target_midi = int(round(69.0 + 12.0 * math.log2(max(safe_hz, 25.0) / 440.0)))
-                # Octave-fold cleanly into real recorded E1 (28) .. E4 (64) range
+                # Octave-fold cleanly into warm real recorded vocal keys C2 (36) .. E4 (64)
                 while target_midi > 64:
                     target_midi -= 12
-                while target_midi < 28:
+                while target_midi < 36:
                     target_midi += 12
                 key_hz = 440.0 * (2.0 ** ((target_midi - 69.0) / 12.0))
 

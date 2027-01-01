@@ -238,3 +238,40 @@ def test_real_keys_mode_uses_unmodified_discrete_real_samples() -> None:
     assert not any(c[0] == "cont_on" for c in calls), "real_keys must never wobble via continuous pitch!"
     note_ons = [(m, ov) for kind, m, ov in calls if kind == "on"]
     assert note_ons == [(48, None), (55, None), (57, None)]
+
+
+def test_pure_real_keys_never_hijacked_during_pause_and_output_cb_safe() -> None:
+    """In real_keys mode without a mukhda, pauses stay calm (no sudden improv/tihai blast)."""
+    from harmonium.output import HarmoniumAudioOutput
+
+    cfg = load_config()
+    cfg.harmonium.enabled = True
+    cfg.harmonium.accompaniment_mode = "real_keys"
+    cfg.harmonium.enable_drone = False
+    cfg.music.tonic_hz = 196.04
+    sr = cfg.audio.sample_rate
+    eng = HarmoniumEngine(sample_rate=sr, volume=0.55)
+    sess = AccompanistSession(cfg, engine=eng, enable_harmonium_control=True)
+
+    t = np.arange(int(1.0 * sr)) / sr
+    tone = (0.3 * np.sin(2.0 * np.pi * 196.04 * t)).astype(np.float32)
+    sil = np.zeros(int(2.5 * sr), dtype=np.float32)
+    wav = np.concatenate([tone, sil])
+    for s in range(0, wav.size, 256):
+        sess.process_singer_chunk(wav[s : s + 256], capture_timestamp=(s + 256) / sr, tabla_enabled=False)
+        sn = sess.snapshot((s + 256) / sr)
+        if sn.harmonium_owner != "off":
+            assert sn.harmonium_owner == "real_keys", f"Unexpected hijack to {sn.harmonium_owner}"
+
+    # Verify PortAudio output callback catches unexpected errors cleanly (never crashes!)
+    class _BrokenEngine:
+        sample_rate = 44100
+
+        def render(self, n: int):
+            raise RuntimeError("boom")
+
+    out = HarmoniumAudioOutput(_BrokenEngine())  # type: ignore[arg-type]
+    buf = np.ones((256, 2), dtype=np.float32)
+    out._callback(buf, 256, None, 0)
+    assert np.all(buf == 0.0)
+    assert out.diagnostics().status_other == 1

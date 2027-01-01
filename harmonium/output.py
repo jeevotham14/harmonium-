@@ -109,10 +109,18 @@ class HarmoniumAudioOutput:
             else:
                 self._status_other += 1
         self._callbacks += 1
-        samples = self.engine.render(frames)
-        outdata[:, 0] = samples
-        if outdata.shape[1] > 1:
-            outdata[:, 1] = samples
+        try:
+            samples = self.engine.render(frames)
+            if samples.shape[0] != frames or not np.all(np.isfinite(samples)):
+                outdata.fill(0.0)
+            else:
+                outdata[:, 0] = samples
+                if outdata.shape[1] > 1:
+                    outdata[:, 1] = samples
+        except Exception:
+            # Never allow an exception inside PortAudio's C callback to crash the process
+            self._status_other += 1
+            outdata.fill(0.0)
         dt_ms = (time.perf_counter() - t0) * 1000.0
         self._render_sum_ms += dt_ms
         if dt_ms > self._render_max_ms:

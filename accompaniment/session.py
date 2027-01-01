@@ -270,7 +270,16 @@ class AccompanistSession:
         self._coordinator_events: deque[CoordinatorEvent] = deque(maxlen=256)
         self._ornament_total: int = 0
         self._stroke_total: int = 0
-        self._owner: str = "off" if not self.harmonium_active else "follower"
+        init_owner = (
+            "off"
+            if not self.harmonium_active
+            else (
+                "real_keys"
+                if cfg.harmonium.accompaniment_mode == "real_keys"
+                else ("melody_follow" if cfg.harmonium.accompaniment_mode == "melody_following" else "live_sathi")
+            )
+        )
+        self._owner: str = init_owner
         self._last_tick_ms: float = 0.0
 
     @property
@@ -424,7 +433,16 @@ class AccompanistSession:
             if new_cevs:
                 self._coordinator_events.extend(new_cevs)
 
-            coord_owns = self._latest_mukhda.stage in ("AI_IMPROVISING", "AI_TIHAI", "SAM_LANDING")
+            # In pure `real_keys` mode (with no mukhda loaded), NEVER let the pause
+            # coordinator hijack the harmonium and blast random improv/tihai phrases!
+            pure_real_keys = (
+                self.live_accompanist is not None
+                and self.live_accompanist.mode == "real_keys"
+                and self.coordinator.mukhda is None
+            )
+            coord_owns = (not pure_real_keys) and (
+                self._latest_mukhda.stage in ("AI_IMPROVISING", "AI_TIHAI", "SAM_LANDING")
+            )
             if self.harmonium_active and self.live_accompanist is not None:
                 if coord_owns:
                     # Pause simultaneous voices cleanly while coordinator plays pause improv/tihai
@@ -434,11 +452,12 @@ class AccompanistSession:
                 else:
                     if self._owner == "coordinator":
                         self.live_accompanist.set_enabled(True)
-                    self._owner = (
-                        "melody_follow"
-                        if self.live_accompanist.mode == "melody_following"
-                        else "live_sathi"
-                    )
+                    if self.live_accompanist.mode == "real_keys":
+                        self._owner = "real_keys"
+                    elif self.live_accompanist.mode == "melody_following":
+                        self._owner = "melody_follow"
+                    else:
+                        self._owner = "live_sathi"
                     self._latest_live_status = self.live_accompanist.update(
                         pt,
                         sa_hz=self._latest_tonic.sa_hz,

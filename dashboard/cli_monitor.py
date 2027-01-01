@@ -424,6 +424,8 @@ def build_rich_renderable(
                 f"p95={worker_stats.loop_p95_ms:.2f}ms | max={worker_stats.loop_max_ms:.2f}ms",
                 style="dim",
             )
+            if worker_stats.last_error:
+                la_text.append(f"\nWorker ERROR: {worker_stats.last_error}", style="bold red")
         table.add_row("Live Accompaniment", la_text)
 
     if harmonium_state is None or output_diag is None or not output_diag.enabled:

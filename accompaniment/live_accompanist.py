@@ -99,6 +99,8 @@ class LiveAccompanist:
         self._last_freq_hz = 0.0
         self._lead_key: Optional[int] = None
         self._lead_key_since_s: float = 0.0
+        self._cand_key: Optional[int] = None
+        self._cand_key_streak: int = 0
         self._support_key: Optional[int] = None
         self._support_swara: Optional[str] = None
         self._support_since_s: float = 0.0
@@ -199,6 +201,8 @@ class LiveAccompanist:
         self._recent_cents.clear()
         self._recent_swaras.clear()
         self._recent_raw_hz.clear()
+        self._cand_key = None
+        self._cand_key_streak = 0
         self._last_voiced_t = None
         self._last_freq_hz = 0.0
         self._last_raga_hz = 0.0
@@ -380,10 +384,11 @@ class LiveAccompanist:
         taal_accent, taal_mul = self._taal_dynamics(taal_state)
 
         # Keep gentle mandra Sa drone warm while tonic is known & singer is active/briefly resting
+        eff_min_conf = max(self.min_confidence, 0.68) if self.mode == "real_keys" else self.min_confidence
         is_voiced = bool(
             point.voiced
             and point.smoothed_f0_hz > 25.0
-            and point.confidence >= self.min_confidence
+            and point.confidence >= eff_min_conf
         )
 
         if is_voiced:
@@ -415,40 +420,50 @@ class LiveAccompanist:
             self._recent_cents.append((now_s, cents_from_sa))
             direction = self._melodic_direction(now_s)
 
-            # ---- MODE C: REAL HARMONIUM KEYS (1:1 unmodified real WAV samples, zero pitch wobble!) ----
+            # ---- MODE C: REAL HARMONIUM KEYS (rock-steady 1:1 real WAV samples, zero fluctuation!) ----
             if self.mode == "real_keys":
                 if self._cont_active:
                     self.engine.set_continuous_pitch(self._last_freq_hz, gate=False)
                     self._cont_active = False
                 self._release_support()
+                if hasattr(self.engine, "set_bellows"):
+                    self.engine.set_bellows(1.0)
 
                 safe_hz = self._safe_harmonium_hz(point.smoothed_f0_hz)
                 target_midi = int(round(69.0 + 12.0 * math.log2(max(safe_hz, 25.0) / 440.0)))
-                # Clamp cleanly to real recorded E1 (28) .. E4 (64) range when known (octave-fold above E4!)
+                # Octave-fold cleanly into real recorded E1 (28) .. E4 (64) range
                 while target_midi > 64:
                     target_midi -= 12
                 while target_midi < 28:
                     target_midi += 12
                 key_hz = 440.0 * (2.0 ** ((target_midi - 69.0) / 12.0))
 
-                # Boundary hysteresis + minimum hold prevent vibrato chatter between adjacent keys
+                # Require a steady candidate key streak (4 frames ~23ms) so 1-frame glitches never flip keys
+                if target_midi == self._cand_key:
+                    self._cand_key_streak += 1
+                else:
+                    self._cand_key = target_midi
+                    self._cand_key_streak = 1
+
                 switch_ok = False
                 if self._lead_key is None:
-                    switch_ok = True
+                    # Wait for steady onset confirmation before first press
+                    if self._cand_key_streak >= max(self.onset_confirm_frames, 3):
+                        switch_ok = True
                 elif target_midi != self._lead_key:
                     held_s = now_s - self._lead_key_since_s
-                    if held_s >= 0.095:
+                    if held_s >= 0.16 and self._cand_key_streak >= 4:
                         prev_hz = 440.0 * (2.0 ** ((self._lead_key - 69.0) / 12.0))
                         dist_prev = abs(1200.0 * math.log2(max(safe_hz, 25.0) / prev_hz))
-                        if dist_prev >= 68.0:  # Clear move past midpoint + 18c deadband
+                        if dist_prev >= 75.0:  # Clear deliberate move past midpoint + 25c hysteresis
                             switch_ok = True
 
                 if switch_ok:
                     if self._lead_key is not None:
                         self.engine.note_off(self._lead_key)
-                    vel = self._expressive_velocity(point, taal_mul, base_level=0.80)
-                    # Pass freq_hz_override=None so SampledHarmonium plays native 1.000x real key WAV!
-                    self.engine.note_on(target_midi, velocity=vel, freq_hz_override=None)
+                    # Steady calm volume (no pumping/fluctuation on every key hit!)
+                    steady_vel = max(0.30, min(0.92, 0.82 * self.volume_scale))
+                    self.engine.note_on(target_midi, velocity=steady_vel, freq_hz_override=None)
                     self._lead_key = target_midi
                     self._lead_key_since_s = now_s
                     self._last_freq_hz = key_hz
@@ -570,9 +585,12 @@ class LiveAccompanist:
 
         # Unvoiced / short breathing gap: hold gently across micro-dropouts, then fade smoothly
         self._voiced_streak = 0
+        self._cand_key = None
+        self._cand_key_streak = 0
+        eff_hold_s = max(self.hold_unvoiced_s, 0.22) if self.mode == "real_keys" else self.hold_unvoiced_s
         still_holding = (
             self._last_voiced_t is not None
-            and (now_s - self._last_voiced_t) <= self.hold_unvoiced_s
+            and (now_s - self._last_voiced_t) <= eff_hold_s
             and self._last_freq_hz > 25.0
         )
         if not still_holding:

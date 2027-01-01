@@ -219,16 +219,21 @@ def test_real_keys_mode_uses_unmodified_discrete_real_samples() -> None:
     spy = _SpyEngine()
     acc = LiveAccompanist(spy, mode="real_keys", raga="yaman", enable_drone=False, onset_confirm_frames=1)
 
-    # Sing C3 with mild vibrato (±18c) -> must press C3 (MIDI 48) ONCE, freq_hz_override=None, no chatter!
-    for i in range(6):
+    # Sing C3 steadily with mild vibrato (±15c) -> presses C3 (MIDI 48) ONCE, override=None, no chatter!
+    for i in range(10):
         hz = 130.81 * (2.0 ** ((15.0 * math.sin(i)) / 1200.0))
         st = acc.update(_pt(i * 0.03, hz))
         assert st.action == "real_key_pressed"
 
-    # Sing G3 (196.0 Hz, MIDI 55) after hold -> clean note_off(48), note_on(55, override=None)
-    acc.update(_pt(0.25, 196.0))
-    # Sing high A4 (440 Hz, above E4=64) -> octave-folds into A3 (MIDI 57, real recorded WAV!)
-    acc.update(_pt(0.45, 440.0))
+    # Inject a 1-frame glitch (should be ignored completely — zero fluctuation!)
+    acc.update(_pt(0.32, 246.94))
+
+    # Sing G3 (196.0 Hz, MIDI 55) steadily for 5 frames -> clean note_off(48), note_on(55, override=None)
+    for i in range(5):
+        acc.update(_pt(0.35 + i * 0.02, 196.0))
+    # Sing high A4 (440 Hz, above E4=64) steadily for 5 frames -> octave-folds into A3 (MIDI 57)
+    for i in range(5):
+        acc.update(_pt(0.65 + i * 0.02, 440.0))
 
     assert not any(c[0] == "cont_on" for c in calls), "real_keys must never wobble via continuous pitch!"
     note_ons = [(m, ov) for kind, m, ov in calls if kind == "on"]
